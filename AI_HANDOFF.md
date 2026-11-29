@@ -122,6 +122,7 @@ Earlier commits already on `main`:
 44. Made the signed session self-contained so sign-in does not bounce on Vercel when a different function instance has an empty SQLite file; workspace data remains ephemeral there.
 45. Added a non-secret `session_key_configured` flag to `/api/auth/me` so deployments can confirm they are receiving `SECRET_KEY`.
 46. Added `GOOGLE_CLIENT_SECRETS_JSON` so Vercel can receive the OAuth client JSON through an environment variable; it takes precedence over the gitignored local file.
+47. Bumped static asset URLs to `?v=12` so a fresh Vercel deploy cannot serve cached older JS/CSS. All 65 tests pass.
 
 ## 6. Bugs identified
 
