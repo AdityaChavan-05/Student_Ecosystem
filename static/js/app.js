@@ -53,9 +53,6 @@ async function boot() {
   updateBadges();
   await route();
 
-  // Background Gmail analysis is opt-in and reads the server-side preference.
-  configureGmailAutoAnalysis();
-
   // Warm the opportunity + vault data in the background.
   if (!state.loaded.opportunities) {
     fetchOpportunities().then(() => {
@@ -71,36 +68,6 @@ async function boot() {
   if (!state.loaded.vault) {
     fetchVault().catch(() => {});
   }
-}
-
-let gmailAnalysisRunning = false;
-let gmailAnalysisTimer = null;
-
-async function runAutomaticGmailAnalysis() {
-  if (!gmailAutoEnabled() || gmailAnalysisRunning || document.visibilityState !== "visible") {
-    return;
-  }
-  if (!(await checkGmailConnection())) return;
-  gmailAnalysisRunning = true;
-  try {
-    const result = await api("/api/gmail/analyse", { method: "POST" });
-    if (currentView() === "mail") await loadGmailPriority();
-    console.info(`Gmail check: ${result.processed} messages processed.`);
-  } catch (error) {
-    console.warn("Automatic Gmail analysis unavailable:", error.message);
-  } finally {
-    gmailAnalysisRunning = false;
-  }
-}
-
-function configureGmailAutoAnalysis() {
-  if (gmailAnalysisTimer !== null) {
-    window.clearInterval(gmailAnalysisTimer);
-    gmailAnalysisTimer = null;
-  }
-  if (!gmailAutoEnabled()) return;
-  runAutomaticGmailAnalysis();
-  gmailAnalysisTimer = window.setInterval(runAutomaticGmailAnalysis, 15 * 60 * 1000);
 }
 
 function bindInterface() {
@@ -292,31 +259,21 @@ function bindInterface() {
   }
 });
 
-$("#gmail-analyse")?.addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  button.textContent = "Analysing...";
-
-  try {
-    const result = await api("/api/gmail/analyse", {
-      method: "POST",
-    });
-
-    await loadGmailPriority();
-
-    toast(
-      `Analysed ${result.processed} emails. ${result.failed} failed.`,
-      { title: "Gmail analysis complete" }
-    );
-  } catch (error) {
-    toast(error.message, {
-      type: "error",
-      title: "Analysis failed",
-    });
-  } finally {
-    button.disabled = false;
-    button.textContent = "Analyse Gmail";
-  }
+$("#gmail-disconnect")?.addEventListener("click", () => {
+  confirmAction({
+    title: "Disconnect Gmail?",
+    message: "The saved Google token will be removed. Existing summaries stay in your history, but no further email can be read until you reconnect.",
+    confirmLabel: "Disconnect",
+    onConfirm: async () => {
+      await api("/api/gmail/disconnect", { method: "POST" });
+      state.gmailConnected = false;
+      state.loaded.gmailInbox = false;
+      if (state.currentSummary?.source === "gmail") state.currentSummary = null;
+      await checkGmailConnection();
+      await loadGmailInbox();
+      toast("Gmail disconnected.", { title: "Done", type: "info" });
+    },
+  });
 });
 
 $("#gmail-load-more")?.addEventListener("click", async () => {
@@ -384,21 +341,6 @@ $("#gmail-load-more")?.addEventListener("click", async () => {
 
   /* Settings ------------------------------------------------------------- */
   $("#settings-form")?.addEventListener("submit", handleSettingsSubmit);
-  $("#gmail-auto")?.addEventListener("change", (event) => {
-    try {
-      localStorage.setItem("se-gmail-auto", String(event.target.checked));
-      configureGmailAutoAnalysis();
-      toast(
-        event.target.checked
-          ? "Gmail will be checked quietly every 15 minutes while this tab is open."
-          : "Automatic Gmail analysis is off.",
-        { title: "Privacy setting saved", type: "info" }
-      );
-    } catch {
-      toast("This browser blocked saving the preference.", { type: "error", title: "Not saved" });
-      event.target.checked = false;
-    }
-  });
 
   /* Routing -------------------------------------------------------------- */
   window.addEventListener("hashchange", () => {

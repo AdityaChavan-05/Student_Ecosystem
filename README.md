@@ -11,14 +11,14 @@ Built as a zero-build **Flask + SQLite + vanilla JavaScript** single-page app. N
 | Module | What it does |
 | --- | --- |
 | **Overview** | Greeting, daily AI briefing, live stats, focus ring, next deadlines, quick actions. |
-| **MIT-WPU Updates** | Scrapes the official MIT-WPU site (home, notices, news, events), classifies each item, extracts deadlines and writes a TL;DR + "what to do", then merges a curated campus guide when the site is unreachable. Notices / Events / Examination / Placement / Social tabs and configured official profile shortcuts live here. |
+| **MIT-WPU Updates** | Scrapes the official MIT-WPU site (home, notices, news, events), classifies each item, extracts deadlines and writes a TL;DR + "what to do", then merges a curated campus guide when the site is unreachable. Notices / Events / Examination / Placement tabs live here, above official website, Instagram and Threads link cards. Social posts are no longer embedded in this view; backend watchers still power notifications. |
 | **Hackathons & Events** | Live hackathon, workshop, conference and campus-event listings from Devfolio, Devpost, Major League Hacking, Luma and the official MIT-WPU site. Each card carries the publisher's poster, dates when published, deadline when published, mode, location, prize/perks when published, a source badge, a direct official link and "why it's worth it". Switch between Grid and List without reloading. A curated evergreen directory fills gaps when a provider is down. |
 | **AI News & Briefings** | Multi-source RSS (Google News, a student-specific query, Bing News and engineering/India publications) filtered by branch, deduplicated and ranked for student usefulness. Cards show a publisher-supplied image when available, the real publication date, publisher, branch and a "why it matters" line, then a TL;DR + takeaways; Grid/List switching is instant. Stories are remembered in SQLite: once shown, an article is not shown again on a later day, so each daily edition is genuinely new. Curated reading-list items are labelled as undated rather than given fake timestamps. |
-| **Mail Summarizer** | Paste a notice or upload `.eml` / `.txt` (drag-and-drop supported). Returns TL;DR, deadlines, action items, category, urgency and tags; saves every summary and converts any action into a task. |
+| **Mail & Notices Summarizer** | Paste notice, email or announcement text (or upload `.eml` / `.txt` / `.md` / `.pdf`) for a short 2–3 line summary with stated dates and actions. Saves every summary and can convert the top action into a task. |
 | **Academic Vault** | 28 seeded resources plus your own links/notes: subjects, branch scope, types (course, notes, video, practice, tool), starring, search and filters. |
 | **Task Hub** | Kanban board (To do / In progress / Done) with drag-and-drop, priorities, due dates, tags, overdue tracking and source links back to campus notices, opportunities, news and mail summaries. |
 | **Saved** | One library for bookmarked campus updates, opportunities, briefings and summaries. |
-| **Settings** | Profile, branch, news interests, year, semester, goal, opt-in background Gmail analysis, and a live status board for AI, campus, social APIs and storage. |
+| **Settings** | Profile, branch, news interests, year, semester, goal, and a live status board for AI, campus, social APIs and storage. Gmail has no background scanning setting. |
 
 Global touches: instant search per view, accessible Grid/List controls on News and Events (remembered in the browser), **Ctrl/Cmd + K** command palette (`/` also works), notifications panel for imminent deadlines, skeleton loaders, retryable empty/error states, toasts, keyboard and screen-reader labels, reduced-motion support, dark/light themes (persisted, respects OS preference), responsive laptop/mobile layouts and a mobile bottom navigation bar.
 
@@ -56,11 +56,13 @@ GEMINI_MODEL=gemini-2.5-flash
 
 Without a key (or when the API errors, rate-limits or times out) the app transparently uses its deterministic extractive summarizer. Provider and model details are intentionally kept out of the UI; summaries are shown with neutral labels.
 
-### Optional: official LinkedIn / Instagram / Threads updates
+### Official MIT-WPU links and optional social APIs
 
-The College Hub supports profile shortcuts and, where you supply authorised credentials, real posts from official APIs. It does **not** scrape personal profiles, read stories from accounts you do not manage, or invent posts, dates or sources.
+The **MIT-WPU Updates** screen now shows three clean link cards — the official website, Instagram and Threads — linking to `https://mitwpu.edu.in/`, `https://www.instagram.com/mitwpuofficial/` and `https://www.threads.com/@mitwpuofficial`. Each opens in a new tab with `noopener noreferrer`. No posts are fetched, scraped or embedded in this view.
 
-1. Add profile shortcuts without any API access using `SOCIAL_LINKS_JSON`, e.g.
+Separately, the backend social watchers remain available for genuine authorised posts and in-app notifications. They do **not** scrape personal profiles, read stories from accounts you do not manage, or invent posts, dates or sources.
+
+1. Additional profile shortcuts can still be exposed through `/api/social-updates` using `SOCIAL_LINKS_JSON`, e.g.
    `[{"label":"MIT-WPU LinkedIn","url":"https://www.linkedin.com/school/.../","platform":"linkedin"}]`.
 2. For LinkedIn, use a Posts API token with `r_organization_social` plus an admin/content role on the organisation page. Set `LINKEDIN_AUTHOR_URNS` (`urn:li:organization:<id>` or just the numeric ID). Personal-member posts need the restricted `r_member_social` scope and are not enabled by default.
 3. For Instagram, use a **professional** account. With Instagram API set `INSTAGRAM_ACCESS_TOKEN` and `INSTAGRAM_USER_ID`; with the Facebook Graph API set `INSTAGRAM_API_HOST=graph.facebook.com` and a compatible token. `INSTAGRAM_DISCOVERY_USERNAMES` may read public professional accounts through Business Discovery, but only when `INSTAGRAM_API_HOST=graph.facebook.com` and the token has the Facebook Login permissions. It is skipped with an Instagram-Login token. Personal accounts are unsupported.
@@ -78,9 +80,25 @@ The College Hub supports profile shortcuts and, where you supply authorised cred
 
 The same `CRON_SECRET` protects two more daily jobs: `/api/events/refresh` (rebuilds the live hackathon/event feed) and `/api/news/refresh` (builds a new dated news edition for the saved branch). Both are safe to call manually with the bearer header.
 
-The first successful poll records existing posts as already seen. Later polls create an in-app notification only for genuinely new posts from Instagram and/or Threads. The latest real post appears on the **MIT-WPU Updates** screen, directly below the profile shortcuts and above the search bar, with its platform and original link; until then that area shows a neutral placeholder. Stories are not included, because Instagram does not expose other accounts' stories through Business Discovery.
+The first successful poll records existing posts as already seen. Later polls create an in-app notification only for genuinely new posts from Instagram and/or Threads. Stories are not included, because Instagram does not expose other accounts' stories through Business Discovery.
 
-Keep tokens only in `.env`/host environment variables, never in frontend code, commits or screenshots. If a request fails, the app simply shows the configured shortcuts and a short "unavailable" note.
+Keep tokens only in `.env`/host environment variables, never in frontend code, commits or screenshots. If a request fails, the official links remain available and a short "unavailable" note is returned by the social API.
+
+### Optional: Gmail showcase
+
+Gmail is intentionally off by default. Set `GMAIL_ENABLED=true` only for a trusted single-account demo: this app has no per-user login, so a connected mailbox would otherwise be readable by any visitor. The connection uses official Google OAuth with the read-only `gmail.readonly` scope, validates `state` and PKCE in the Flask session, never sends tokens to the browser, and stores the token with owner-only permissions on the server.
+
+When enabled, the Mail & Notices view lists only messages from the previous 48 hours and summarizes a message only after you press **Summarize** on that specific card. There is no automatic or bulk mailbox scanning; the legacy bulk-analysis endpoint returns `410`. **Disconnect** revokes the Google token where possible and deletes the saved token.
+
+To activate it:
+
+1. Create a Google Cloud OAuth client of type **Web application**.
+2. Register the exact redirect URI, e.g. `https://<your-domain>/auth/google/callback`.
+3. Put the downloaded client JSON on the server (never in Git) and set `GOOGLE_CLIENT_SECRETS_FILE`.
+4. Set `SECRET_KEY`, `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI` and `GMAIL_TOKEN_FILE`.
+5. Keep the token path persistent on a VM; on Vercel use a persistent store for real use because `/tmp` is ephemeral and per-instance.
+
+Leave `GMAIL_ENABLED=false` and no Gmail request is made; the UI clearly reports that the showcase is not configured.
 
 ---
 
@@ -91,6 +109,7 @@ All settings live in `.env` (see `.env.example`) and are read by `config.py`.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SECRET_KEY` | random per process locally | Flask session signing. A stable value is required in production; Gmail OAuth endpoints return `503` without it. |
+| `GMAIL_ENABLED` | `false` | Explicit opt-in for the single-account Gmail showcase. Without it no token is read or OAuth route is available. |
 | `FLASK_DEBUG` | `false` | Flask debug mode. |
 | `PORT` | `5000` | Development server port. |
 | `CRON_SECRET` | empty | Shared secret Vercel sends to `/api/social/poll`. Required to enable the protected polling route. |
@@ -136,7 +155,7 @@ Every external dependency has a graceful degradation path:
 1. **Campus feed** — MIT-WPU pages are fetched in parallel with a timeout and parsed with BeautifulSoup. If every page fails, a curated 12-item campus guide (with relative deadlines) is returned and clearly labelled "Curated campus guide" in the UI.
 2. **Hackathons & events** — Devfolio, Devpost, MLH, Luma and the MIT-WPU events page are fetched in parallel with short timeouts. Results are deduplicated, stored in SQLite and pruned when an event ends or disappears from a source that answered successfully. If every provider is down, the last good rows stay visible and the response is marked `stale`; a curated evergreen directory keeps the page useful.
 3. **News** — Google News (broad + student-focused), Bing News and publication feeds (IEEE Spectrum, MIT News, Ars Technica, The Verge, Analytics India Magazine, Inc42, YourStory, Indian Express Education) are deduplicated with canonical URLs, branch-filtered and ranked by recency, substance and student relevance. Every live card shows the publisher-supplied date, publisher name and, when present, a publisher-supplied image; curated reading-list items are explicitly undated. A `news_seen` table records what was shown: same-day refreshes may keep a story, but it is never repeated on a later day. One shared cache serves every page size and search. A transient 429/5xx gets one short, jittered retry; if a provider is still throttled, the app reuses a recent cached feed (clearly marked "stale") instead of fabricating stories, and a curated reading list fills any remaining gap.
-4. **AI** — Gemini with model-level fallbacks; on any failure the deterministic summarizer (sentence scoring, date extraction, action-verb detection, category/urgency/tag inference) takes over. Summaries are cached in SQLite.
+4. **AI** — Gemini with model-level fallbacks; on any failure the deterministic summarizer (sentence scoring, date extraction, action-verb detection, category/urgency/tag inference) takes over. Notices and emails get 2–3 line summaries; AI dates not present in the source are rejected. Summaries are cached in SQLite.
 5. **Storage** — local SQLite with WAL mode; no Supabase or cloud account needed.
 6. **Uploads** — `.eml` is parsed with the standard library (subject/from/plain-text body extracted), `.txt`/`.md` are read directly, PDFs via `pypdf` when available. Files are processed in memory; nothing is written to disk.
 
@@ -173,8 +192,9 @@ All endpoints return JSON. Errors use `{"error": "..."}` with an appropriate sta
 | `DELETE` | `/api/bookmarks/<id>` | Remove a bookmark. |
 | `GET` | `/api/search?q=` | Cross-entity search for the command palette. |
 | `GET` | `/api/notifications` | Deadlines needing attention. |
-| `GET` | `/auth/google`, `/api/gmail/status` | Optional Gmail OAuth connection and status. |
-| `GET` / `POST` | `/api/gmail/messages`, `/api/gmail/analyse` | Read inbox / analyse recent messages after authorization. |
+| `GET` | `/auth/google`, `/api/gmail/status` | Optional Gmail OAuth connection and status (requires `GMAIL_ENABLED=true`). |
+| `GET`, `POST` | `/api/gmail/messages`, `/api/gmail/messages/<id>/summarize` | List recent (48-hour) messages / summarize one selected message. |
+| `POST` | `/api/gmail/disconnect` | Revoke and delete the saved Google token. |
 | `GET` | `/manifest.webmanifest` | PWA manifest. |
 | `GET` | `/favicon.ico`, `/static/*` | Icons and assets. |
 
@@ -219,12 +239,12 @@ pip install pytest
 pytest
 ```
 
-The suite uses a temporary SQLite database, so it never touches your real data. It exercises health, bootstrap, profile and news preferences, campus feeds, social endpoints, opportunities, news query filtering, briefing refresh, search, notifications, the mail summarizer (JSON + `.txt` + `.eml` uploads), summaries-to-task conversion, task CRUD/validation, vault CRUD, bookmarks, static assets and SPA routes.
+The suite uses a temporary SQLite database, so it never touches your real data. It exercises health, bootstrap, profile and news preferences, campus feeds, social endpoints, opportunities, news query filtering, briefing refresh, search, notifications, the notice/email summarizer (JSON + `.txt` + `.eml` uploads, 2–3 line output and invented-date rejection), summaries-to-task conversion, task CRUD/validation, vault CRUD, bookmarks, static assets and SPA routes.
 
 Manual smoke test after starting the server:
 
 - `http://localhost:5000/api/health` → `{"status":"ok", ...}`
-- Try **Mail Summarizer → Load sample notice → Summarize notice**
+- Try **Mail & Notices → Load sample notice → Summarize**
 - Add a task, drag it between columns, bookmark an opportunity, run **Ctrl/Cmd + K**, toggle the theme, resize to a phone width.
 
 ---
@@ -241,9 +261,9 @@ Set `SECRET_KEY`, keep `DATABASE_PATH` on a persistent volume (e.g. `/data/stude
 
 ### Vercel
 
-`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to writable temp paths for SQLite and the Gmail token. Set a stable `SECRET_KEY`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback` and `CORS_ORIGINS` to the deployment origin. Without `SECRET_KEY`, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
+`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to writable temp paths for SQLite and the Gmail token. Set a stable `SECRET_KEY` and `CORS_ORIGINS` to the deployment origin. For Gmail, also set `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback` and a client-secrets file available to the function. Without `GMAIL_ENABLED` or `SECRET_KEY`, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
 
-**Important:** `/tmp` is ephemeral and per-instance. Tasks, bookmarks, summaries, OAuth state and the database will not persist reliably on Vercel. This is fine for a read-only presentation demo, but use a persistent disk/database host for real multi-user data. Register the same redirect URI with Google and keep `credentials.json` out of the repository.
+**Important:** `/tmp` is ephemeral and per-instance. Tasks, bookmarks, summaries, OAuth state, the Google token and the database will not persist reliably on Vercel. This is fine for a read-only presentation demo, but use a persistent disk/database host and a durable token store for real multi-user data. Register the same redirect URI with Google and keep `credentials.json` out of the repository.
 
 ### Docker (optional)
 
@@ -275,4 +295,4 @@ CMD ["gunicorn", "-w", "2", "-b", "0.0.0.0:8000", "app:app"]
 
 ## Scope and honesty
 
-The campus scraper targets the public MIT-WPU website and is intentionally defensive: it never invents notices. When it cannot read the site, curated guide items are labelled as such. Curated opportunities are evergreen and carry no invented dates; live listings use only metadata published by their source platform. News dates, images and publishers come from the feed; curated reading-list items are labelled as undated. AI output can be wrong — the UI keeps the original source one click away. Social posts appear only from officially authorised APIs that you configure; Threads discovery requires Advanced Access.
+The campus scraper targets the public MIT-WPU website and is intentionally defensive: it never invents notices. When it cannot read the site, curated guide items are labelled as such. The Campus screen shows official website, Instagram and Threads links instead of embedded social feeds. Curated opportunities are evergreen and carry no invented dates; live listings use only metadata published by their source platform. News dates, images and publishers come from the feed; curated reading-list items are labelled as undated. Notice summaries are 2–3 lines and reject AI-supplied dates absent from the source, though AI output can still be wrong — verify important details. Social posts appear only from officially authorised APIs that you configure; Threads discovery requires Advanced Access. Gmail is a disabled-by-default single-account showcase.

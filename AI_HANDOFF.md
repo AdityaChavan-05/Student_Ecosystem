@@ -30,7 +30,7 @@ Student_Ecosystem/
   templates/index.html
   static/js/{core,views,tools,app}.js
   static/css/app.css
-  tests/test_app.py      # 49 passing regression tests
+  tests/test_app.py      # 57 passing regression tests
   requirements.txt
   pyproject.toml
   vercel.json
@@ -202,7 +202,7 @@ Verify with `git status --short` after the implementation commit; the intended r
 
 - Vercel SQLite uses `/tmp` fallback and is ephemeral/per-instance. This is acceptable for a read-only presentation demo, not durable multi-user storage.
 - Mutating endpoints are currently unauthenticated.
-- Gmail OAuth requires a stable `SECRET_KEY`; without it endpoints return `503` by design.
+- Gmail is a disabled-by-default single-account showcase: set both `GMAIL_ENABLED=true` and a stable `SECRET_KEY`, or OAuth endpoints return `503`.
 - The old AI key in Git history remains compromised until rotated.
 - Watched-post state lives in the same ephemeral SQLite database on Vercel; a redeploy or new instance can reset seen-post history.
 - Instagram does not expose other accounts' stories through Business Discovery; only published posts are supported.
@@ -218,14 +218,14 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - `routes` sends `/static/(.*)` to the static build and all other paths to `app.py`.
 - `config.py` falls back to writable `/tmp` paths for SQLite and the Gmail token when the local `instance/` directory is read-only.
 - Set a stable session secret in the deployment environment; otherwise Gmail OAuth remains disabled.
-- Static asset URLs include a cache-busting `?v=9` query in `templates/index.html`; bump this whenever bundled JS/CSS changes.
-- The latest-post card shows a neutral placeholder in MIT-WPU Updates until a watched Instagram or Threads post has been recorded.
+- Static asset URLs include a cache-busting `?v=10` query in `templates/index.html`; bump this whenever bundled JS/CSS changes.
+- MIT-WPU Updates shows official website, Instagram and Threads link cards; social posts are no longer rendered in that view.
 - `crons` schedules `GET /api/social/poll` once daily at `0 6 * * *`; Hobby plans reject more frequent expressions.
 - `CRON_SECRET` must be set as a Vercel environment variable before the cron can call the protected poll route; redeploy after changing it.
 
 ## 18. Environment variable names only (never values)
 
-`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_REDIRECT_URI`, `GMAIL_TOKEN_FILE`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `THREADS_API_HOST`, `THREADS_GRAPH_VERSION`, `THREADS_DISCOVERY_USERNAMES`, `THREADS_WATCH_LIMIT`.
+`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `GMAIL_ENABLED`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_REDIRECT_URI`, `GMAIL_TOKEN_FILE`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `THREADS_API_HOST`, `THREADS_GRAPH_VERSION`, `THREADS_DISCOVERY_USERNAMES`, `THREADS_WATCH_LIMIT`.
 
 ## 19. Exact next steps to continue
 
@@ -250,3 +250,12 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - Do not scrape Instagram or Threads profiles/private endpoints, or claim story notifications; Business Discovery covers posts from public professional accounts only.
 - Do not expose `CRON_SECRET` in the frontend, logs, commits or responses.
 - Do not claim Vercel deployment was verified unless an actual deployment/log check was performed.
+
+## 21. Campus links, notices and Gmail showcase update
+
+- MIT-WPU Updates now renders three responsive official link cards: website, Instagram and Threads. They open in new tabs with `noopener noreferrer`. The social-post/last-post UI was removed; backend social watchers and notifications remain unchanged.
+- The Mail screen is now “Mail & Notices Summarizer”. Pasted notice, email or announcement text gets a 2–3 line plain-language summary; the prompt explicitly rejects prompt injection, invents no dates, and acknowledges unclear input. AI-supplied dates absent from the source are rejected before a summary is accepted.
+- Gmail is now a single-account, host-opt-in showcase guarded by `GMAIL_ENABLED`. It uses read-only OAuth, validates state and PKCE in the Flask session, keeps tokens server-side with owner-only permissions, lists only messages from the previous 48 hours, summarizes only a message the user selects, and disconnects by revoking/deleting the token.
+- The old automatic/bulk Gmail analysis UI was removed and `/api/gmail/analyse` now returns `410`. No background Gmail scanning or token/localStorage access exists in the frontend.
+- `SESSION_COOKIE_HTTPONLY`, `SameSite=Lax` and HTTPS-only cookies (except documented localhost development) harden the OAuth session.
+- Test suite: 57 passing locally. Live Google OAuth, Vercel runtime and authorized Instagram/Threads APIs remain unverified in this environment.

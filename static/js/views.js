@@ -502,7 +502,6 @@ const HUB_GROUPS = {
   Events: ["Event", "Club"],
   Examination: ["Examination"],
   Placement: ["Placement"],
-  Social: ["Social"],
 };
 
 function matchesCampusGroup(item, category) {
@@ -514,7 +513,11 @@ function matchesCampusGroup(item, category) {
 function renderCampus() {
   const grid = $("#campus-grid");
   if (!grid) return;
-  const all = state.campus || [];
+  // Social posts remain available to notifications, but the Campus screen
+  // now shows official link cards instead of embedded social feeds.
+  const all = (state.campus || []).filter(
+    (item) => !["instagram", "threads", "linkedin"].includes(item.origin)
+  );
   const query = state.filters.campusQuery.trim().toLowerCase();
   const category = state.filters.campusCategory;
 
@@ -524,8 +527,6 @@ function renderCampus() {
   });
 
   renderCampusSource();
-  renderCampusShortcuts();
-  renderLatestPost();
   renderCampusCategories();
   grid.classList.add("feed-grid");
 
@@ -558,58 +559,6 @@ function renderCampusSource() {
     <span class="spacer"></span>
     <span>${state.campusUpdated ? `Updated ${timeAgo(state.campusUpdated)}` : "Just now"}</span>
     <span class="pill pill-soft">Smart summaries</span>`;
-}
-
-function renderCampusShortcuts() {
-  const container = $("#campus-shortcuts");
-  if (!container) return;
-  const links = [];
-  const collegeUrl = safeUrl(state.college?.url);
-  if (collegeUrl) links.push({ label: "Official college website", url: collegeUrl, platform: "web" });
-  for (const profile of state.social?.profiles || []) {
-    const url = safeUrl(profile.url);
-    if (url) links.push({ label: profile.label || profile.platform, url, platform: profile.platform });
-  }
-  if (!links.length) {
-    container.innerHTML = `<span class="toolbar-note">Configure official profile links in SOCIAL_LINKS_JSON to show shortcuts here.</span>`;
-    return;
-  }
-  container.innerHTML = links.map((link) => `
-    <a class="chip link-chip" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">
-      ${icon(link.platform === "linkedin" ? "users" : link.platform === "instagram" ? "campus" : "external")}
-      ${esc(link.label)} ${icon("external")}
-    </a>`).join("");
-}
-
-function renderLatestPost() {
-  const container = $("#campus-latest");
-  if (!container) return;
-  const latest = state.social?.latest;
-
-  container.hidden = false;
-  container.classList.toggle("placeholder", !latest || !latest.title);
-
-  if (!latest || !latest.title) {
-    container.innerHTML = `
-      <div class="latest-post-top">
-        <span class="pill pill-outline">Latest post</span>
-        <span>Not available yet</span>
-      </div>
-      <strong>New campus posts will appear here once official updates are connected.</strong>`;
-    return;
-  }
-
-  const published = latest.published_at || latest.first_seen_at;
-  const link = safeUrl(latest.link);
-  const source = latest.source || "Configured account";
-  const title = esc(truncate(latest.title, 220));
-  container.innerHTML = `
-    <div class="latest-post-top">
-      <span class="pill pill-mint">Latest post</span>
-      <span>${esc(source)}</span>
-      <span>${published ? esc(timeAgo(published)) : "Recently added"}</span>
-    </div>
-    ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer"><strong>${title}</strong></a>` : `<strong>${title}</strong>`}`;
 }
 
 function renderCampusCategories() {

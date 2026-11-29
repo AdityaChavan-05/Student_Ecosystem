@@ -2,7 +2,7 @@
 
 /* ==========================================================================
    STUDENT ECOSYSTEM — TOOLS
-   Mail summarizer, academic vault, task hub, settings and action handling.
+   Mail & notices summarizer, academic vault, task hub, settings and actions.
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
@@ -524,7 +524,7 @@ function openVaultModal(resource = null) {
 }
 
 /* --------------------------------------------------------------------------
-   Mail summarizer
+   Mail & notices summarizer
    -------------------------------------------------------------------------- */
 
 function renderMailHistory() {
@@ -557,14 +557,8 @@ async function loadMailView(force = false) {
     await fetchSummaries(force);
   }
 
-  const connected = await loadGmailInbox();
+  await loadGmailInbox();
   state.loaded.gmailInbox = true;
-  if (connected) {
-    await loadGmailPriority();
-  } else {
-    const list = $("#gmail-priority-list");
-    if (list) list.innerHTML = `<div class="empty-state compact"><p>Connect Gmail and analyse your inbox to see important alerts here.</p></div>`;
-  }
 
   renderMailHistory();
 
@@ -578,22 +572,25 @@ let gmailNextPageToken = null;
 async function checkGmailConnection() {
   const status = $("#gmail-status");
   const connect = $("#gmail-connect");
+  const disconnect = $("#gmail-disconnect");
   try {
     const data = await api("/api/gmail/status");
-    const configured = data.configured !== false;
+    const enabled = data.enabled !== false && data.configured !== false;
     if (status) {
       status.textContent = data.connected
         ? "Gmail connected"
-        : configured
+        : enabled
           ? "Gmail is not connected yet"
-          : "Gmail connection is not configured on this server";
+          : "Gmail showcase is not configured on this server";
     }
-    if (connect) connect.hidden = Boolean(data.connected) || !configured;
+    if (connect) connect.hidden = Boolean(data.connected) || !enabled;
+    if (disconnect) disconnect.hidden = !data.connected;
     state.gmailConnected = Boolean(data.connected);
     return state.gmailConnected;
   } catch {
     if (status) status.textContent = "Gmail connection status is unavailable";
     if (connect) connect.hidden = true;
+    if (disconnect) disconnect.hidden = true;
     state.gmailConnected = false;
     return false;
   }
@@ -610,7 +607,7 @@ async function loadGmailInbox(loadMore = false) {
     gmailNextPageToken = null;
     container.innerHTML = `<p>Loading emails...</p>`;
     if (!(await checkGmailConnection())) {
-      container.innerHTML = `<div class="empty-state compact"><p>Connect Gmail to review your inbox here. You can still paste a notice above.</p></div>`;
+      container.innerHTML = `<div class="empty-state compact"><p>Connect Gmail to review emails from the previous 48 hours. You can still paste a notice above.</p></div>`;
       return false;
     }
   }
@@ -643,16 +640,19 @@ async function loadGmailInbox(loadMore = false) {
       container.insertAdjacentHTML(
         "beforeend",
         result.messages.map((message) => `
-          <article class="history-item">
+          <article class="history-item gmail-message">
             <h4>${esc(message.subject)}</h4>
             <p>${esc(message.from)}</p>
             <p>${esc(message.snippet)}</p>
-            <small>${esc(message.date)}</small>
+            <div class="gmail-message-foot">
+              <small>${esc(message.date || "Date not supplied")}</small>
+              <button class="btn btn-ghost btn-sm" type="button" data-action="gmail-summarize" data-id="${esc(message.id)}">${icon("sparkles")}Summarize</button>
+            </div>
           </article>
         `).join("")
       );
     } else if (!loadMore) {
-      container.innerHTML = `<p>Your inbox is empty.</p>`;
+      container.innerHTML = `<div class="empty-state compact"><p>No Gmail messages were found in the previous 48 hours.</p></div>`;
     }
 
     gmailNextPageToken = result.nextPageToken || null;
@@ -679,118 +679,6 @@ async function loadGmailInbox(loadMore = false) {
   }
   return true;
 }
-
-async function loadGmailPriority() {
-  const container = $("#gmail-priority-list");
-  if (!container) return;
-
-  container.innerHTML = `<p>Loading important alerts...</p>`;
-
-  try {
-    const result = await api("/api/gmail/priority");
-    const messages = (result.messages || [])
-      .filter((message) => message.alert_status !== "handled")
-      .filter((message) => Number(message.importance) >= 20);
-
-    if (!messages.length) {
-      container.innerHTML = `
-        <div class="empty-state compact">
-          <p>No important student alerts found.</p>
-        </div>`;
-      return;
-    }
-
-    container.innerHTML = messages.map((message) => {
-      const deadlines = message.deadlines || [];
-      const actions = message.action_items || [];
-
-      return `
-        <article class="history-item gmail-alert-item">
-          <div class="summary-head">
-            <h4>${esc(message.subject || "Important email")}</h4>
-            <span class="pill pill-primary">${esc(message.category)}</span>
-            <span class="pill ${urgencyClass(message.urgency)}">
-              ${esc(urgencyLabel(message.urgency))}
-            </span>
-          </div>
-
-          <p>${esc(message.tldr || "No summary available.")}</p>
-
-          <p><strong>Importance:</strong> ${Number(message.importance)}/100</p>
-
-          ${deadlines.length ? `
-            <div class="summary-deadlines">
-              ${deadlines.map((deadline) => `
-                <p>
-                  <strong>${esc(deadline.label || "Deadline")}:</strong>
-                  ${esc(deadline.date || "Date not specified")}
-                </p>
-              `).join("")}
-            </div>
-          ` : ""}
-
-          ${actions.length ? `
-            <div>
-              <strong>Required actions:</strong>
-              <ul>
-                ${actions.map((action) => `<li>${esc(action)}</li>`).join("")}
-              </ul>
-            </div>
-          ` : ""}
-
-          ${message.task_id ? `
-            <p class="muted">Task created successfully.</p>
-          ` : ""}
-
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            data-gmail-handle="${esc(message.message_id)}"
-          >
-            Mark as handled
-          </button>
-        </article>
-      `;
-    }).join("");
-
-    if (!container.dataset.handleListener) {
-      container.addEventListener("click", async (event) => {
-        const button = event.target.closest("[data-gmail-handle]");
-        if (!button) return;
-
-        button.disabled = true;
-
-        try {
-          await api(
-            `/api/gmail/alerts/${encodeURIComponent(button.dataset.gmailHandle)}`,
-            {
-              method: "PATCH",
-              body: { status: "handled" },
-            }
-          );
-
-          await loadGmailPriority();
-          toast("Alert marked as handled.", { title: "Updated" });
-        } catch (error) {
-          button.disabled = false;
-          toast(error.message, {
-            type: "error",
-            title: "Update failed",
-          });
-        }
-      });
-
-      container.dataset.handleListener = "true";
-    }
-
-  } catch (error) {
-    container.innerHTML = `
-      <div class="empty-state compact">
-        <p>${esc(error.message || "Unable to load Gmail alerts.")}</p>
-      </div>`;
-  }
-}
-
 
 function renderSummaryResult(summary) {
   if (!summary) return;
@@ -880,7 +768,7 @@ async function handleMailSubmit(event) {
 
   const result = $("#mail-result");
   const submit = $("#mail-submit");
-  if (result) result.innerHTML = skeletonPanel("Reading the notice and extracting actions");
+  if (result) result.innerHTML = skeletonPanel("Reading the notice or email and extracting actions");
   if (submit) {
     submit.disabled = true;
     submit.innerHTML = `${icon("refresh", "spin")}Summarizing…`;
@@ -914,7 +802,7 @@ async function handleMailSubmit(event) {
       updateBadges();
       toast("Notice summarized and the top action was added to your tasks.", { title: "Done" });
     } else {
-      toast("Key details extracted.", { title: "Notice summarized" });
+      toast("Key details extracted.", { title: "Summary ready" });
     }
     const fileInput = $("#mail-file");
     if (fileInput) fileInput.value = "";
@@ -934,7 +822,7 @@ async function handleMailSubmit(event) {
   } finally {
     if (submit) {
       submit.disabled = false;
-      submit.innerHTML = `${icon("sparkles")}Summarize notice`;
+      submit.innerHTML = `${icon("sparkles")}Summarize`;
     }
   }
 }
@@ -998,9 +886,6 @@ function renderSettings() {
         <input type="checkbox" value="${esc(item)}" ${selected.has(item) ? "checked" : ""} ${item === state.profile.branch ? "disabled" : ""}>${esc(item)}
       </label>`).join("");
   }
-  const auto = $("#gmail-auto");
-  if (auto) auto.checked = gmailAutoEnabled();
-
   const status = $("#settings-status");
   if (status) {
     const stats = state.stats || {};
@@ -1126,6 +1011,46 @@ async function handleAction(action, data, button) {
     if (form) {
       if (typeof form.requestSubmit === "function") form.requestSubmit();
       else form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    }
+    return;
+  }
+
+  if (action === "gmail-summarize") {
+    if (!id) return;
+    const result = $("#mail-result");
+    if (result) result.innerHTML = skeletonPanel("Summarizing the selected email");
+    if (button) {
+      button.disabled = true;
+      button.innerHTML = `${icon("refresh", "spin")}Summarizing…`;
+    }
+    try {
+      const response = await api(
+        `/api/gmail/messages/${encodeURIComponent(id)}/summarize`,
+        { method: "POST", timeout: 90000 }
+      );
+      const summary = response.summary;
+      state.currentSummary = summary;
+      state.summaries.unshift(summary);
+      renderSummaryResult(summary);
+      renderMailHistory();
+      toast("Selected email summarized.", { title: "Summary ready" });
+      result?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (error) {
+      if (result) {
+        result.innerHTML = `
+          <div class="empty-state compact">
+            <div class="empty-icon" style="background:var(--danger-soft);color:var(--danger)">${icon("alert")}</div>
+            <h3>We couldn't summarize that email</h3>
+            <p>${esc(error.message || "The selected email could not be read.")}</p>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="retry-mail">${icon("refresh")}Try the text form instead</button>
+          </div>`;
+      }
+      toast(error.message, { type: "error", title: "Summarizer error" });
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.innerHTML = `${icon("sparkles")}Summarize`;
+      }
     }
     return;
   }

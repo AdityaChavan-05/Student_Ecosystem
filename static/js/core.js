@@ -13,7 +13,7 @@ const VIEW_META = {
   campus: { title: "MIT-WPU Updates", eyebrow: "Campus intelligence" },
   opportunities: { title: "Hackathons & Events", eyebrow: "Opportunity radar" },
   news: { title: "AI News & Briefings", eyebrow: "Stay sharp" },
-  mail: { title: "Mail Summarizer", eyebrow: "AI tool" },
+  mail: { title: "Mail & Notices", eyebrow: "AI tool" },
   vault: { title: "Academic Vault", eyebrow: "Workspace" },
   tasks: { title: "Task Hub", eyebrow: "Workspace" },
   saved: { title: "Saved", eyebrow: "Your library" },
@@ -605,15 +605,6 @@ function setActiveView(view) {
 function currentView() {
   const hash = (window.location.hash || "").replace(/^#/, "").split("?")[0];
   return VIEW_META[hash] ? hash : "overview";
-}
-
-// Background Gmail analysis is opt-in; it never runs without this preference.
-function gmailAutoEnabled() {
-  try {
-    return localStorage.getItem("se-gmail-auto") === "true";
-  } catch {
-    return false;
-  }
 }
 
 async function route() {

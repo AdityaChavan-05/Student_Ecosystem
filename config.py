@@ -93,6 +93,9 @@ class Config:
     JSON_SORT_KEYS = False
 
     # Gmail OAuth ---------------------------------------------------------
+    # The app has no per-user authentication, so a Gmail connection is a
+    # single-account showcase. It stays off unless the host opts in explicitly.
+    GMAIL_ENABLED = _env_bool("GMAIL_ENABLED", False)
     GOOGLE_CLIENT_SECRETS_FILE = os.getenv(
         "GOOGLE_CLIENT_SECRETS_FILE",
         str(BASE_DIR / "credentials.json"),

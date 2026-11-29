@@ -801,44 +801,60 @@ kbd + kbd { margin-left: 3px; }
 .source-strip .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 3px rgba(0, 185, 155, 0.15); }
 .source-strip.curated .live-dot { background: var(--gold); box-shadow: 0 0 0 3px rgba(245, 181, 68, 0.15); }
 
-.latest-post {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+.official-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
   margin-bottom: 18px;
-  padding: 14px 16px;
+}
+
+.official-link-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-}
-
-.latest-post-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink-3);
-  font-size: 11px;
-}
-
-.latest-post strong {
   color: var(--ink);
-  font-size: 13.5px;
-  line-height: 1.5;
-  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
 }
 
-.latest-post > a { display: block; color: inherit; text-decoration: none; }
-.latest-post > a:hover strong { color: var(--primary); }
-
-.latest-post.placeholder {
-  border-style: dashed;
-  background: var(--surface-2);
+.official-link-card:hover {
+  border-color: var(--primary);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
 }
 
-.latest-post.placeholder strong {
-  color: var(--ink-2);
-  font-weight: 500;
+.official-link-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
+
+.official-link-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.official-link-icon .icon { width: 19px; height: 19px; }
+.official-link-icon.instagram { background: #fdf0f4; color: #c13584; }
+.official-link-icon.threads { background: #eceef2; color: #1c1c1e; }
+[data-theme="dark"] .official-link-icon.instagram { background: rgba(193, 53, 132, 0.18); color: #ff8fc4; }
+[data-theme="dark"] .official-link-icon.threads { background: rgba(255, 255, 255, 0.1); color: #f4f5f7; }
+
+.official-link-copy { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.official-link-copy strong { font-size: 12.5px; font-weight: 650; }
+.official-link-copy small { font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.official-link-arrow { width: 14px; height: 14px; margin-left: auto; color: var(--ink-3); transition: transform 0.2s var(--ease), color 0.2s var(--ease); }
+.official-link-card:hover .official-link-arrow { transform: translateX(3px); color: var(--primary); }
 
 /* ---------- Panels ---------- */
 .panel {
@@ -1598,7 +1614,7 @@ kbd + kbd { margin-left: 3px; }
 
 .summary-section-label { display: flex; align-items: center; gap: 6px; font-size: 9.5px; font-weight: 750; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 7px; }
 .summary-section-label .icon { width: 12px; height: 12px; }
-.summary-tldr { font-size: 14px; line-height: 1.65; color: var(--ink); }
+.summary-tldr { font-size: 14px; line-height: 1.65; color: var(--ink); white-space: pre-line; }
 
 .summary-deadlines { display: flex; flex-direction: column; gap: 7px; }
 .summary-deadline { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 10px; background: var(--warm-soft); }
@@ -2122,6 +2138,7 @@ kbd + kbd { margin-left: 3px; }
   .view-head { align-items: flex-start; flex-direction: column; gap: 14px; }
   .view-head-actions { width: 100%; }
   .feed-grid, .opp-grid, .news-grid, .vault-grid, .saved-grid { grid-template-columns: 1fr; }
+  .official-links { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 700px) {
@@ -2285,6 +2302,9 @@ kbd + kbd { margin-left: 3px; }
 .pref-chip input { accent-color: var(--primary); }
 .privacy-toggle { margin-top: 16px; align-items: flex-start; line-height: 1.45; }
 .source-strip a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-#gmail-connect { margin-top: 10px; }
+.gmail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gmail-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.gmail-message-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.gmail-message-foot .btn { flex: 0 0 auto; }
 
-/* Mail Summarizer panels use their base flex/block layouts. */
+/* Mail & Notices panels use their base flex/block layouts. */

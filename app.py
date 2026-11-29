@@ -10,19 +10,21 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
 import io
 import logging
 import os
 import re
+import requests
 import secrets
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
+from bs4 import BeautifulSoup
 from config import Config
 
 # oauthlib blocks plain HTTP by default. Allow it only for local development,
@@ -44,6 +46,10 @@ from flask import (
 )
 
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+# Gmail's search covers roughly the previous 48 hours; the metadata date is
+# checked again before a message is shown so the showcase stays honest.
+GMAIL_RECENT_QUERY = "in:anywhere -in:spam -in:trash newer_than:2d"
+GMAIL_RECENT_WINDOW = timedelta(hours=48)
 
 from ai_summarizer import (
     ai_available,
@@ -137,6 +143,17 @@ app = Flask(
     static_url_path="/static",
 )
 app.config.from_object(Config)
+
+# OAuth state lives in the Flask session. Keep that cookie hardened; plain HTTP
+# is allowed only for the documented local development redirect URI.
+_oauth_redirect_host = urlparse(Config.GOOGLE_REDIRECT_URI).hostname
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=not (
+        Config.DEBUG or _oauth_redirect_host in {"127.0.0.1", "localhost"}
+    ),
+)
 app.json.sort_keys = False
 
 # Initialise the database at import time so serverless cold starts are fast.
@@ -147,8 +164,21 @@ init_db()
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _write_gmail_token(token_path: Path, token_json: str) -> None:
+    """Persist a token with owner-only permissions where the host supports it."""
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    token_path.write_text(token_json, encoding="utf-8")
+    try:
+        token_path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def get_gmail_credentials():
-    """Load and refresh saved Gmail OAuth credentials."""
+    """Load and refresh saved Gmail OAuth credentials when the feature is on."""
+    if not Config.GMAIL_ENABLED:
+        return None
+
     token_path = Path(Config.GMAIL_TOKEN_FILE)
 
     if not token_path.exists():
@@ -162,11 +192,7 @@ def get_gmail_credentials():
 
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(GoogleAuthRequest())
-            token_path.parent.mkdir(parents=True, exist_ok=True)
-            token_path.write_text(
-                credentials.to_json(),
-                encoding="utf-8",
-            )
+            _write_gmail_token(token_path, credentials.to_json())
 
         return credentials if credentials.valid else None
     except Exception:
@@ -190,8 +216,27 @@ def get_gmail_service():
 
 
 def oauth_configured() -> bool:
-    """OAuth needs a stable session key and a client-secrets file."""
-    return Config.SECRET_KEY_CONFIGURED and Path(Config.GOOGLE_CLIENT_SECRETS_FILE).is_file()
+    """OAuth needs an explicit opt-in, a stable session key and client secrets."""
+    return (
+        Config.GMAIL_ENABLED
+        and Config.SECRET_KEY_CONFIGURED
+        and Path(Config.GOOGLE_CLIENT_SECRETS_FILE).is_file()
+    )
+
+
+def gmail_message_is_recent(date_header: str) -> bool:
+    """Return True only for a parseable Date header within the last 48 hours."""
+    if not date_header:
+        return False
+    try:
+        parsed = parsedate_to_datetime(date_header)
+    except (TypeError, ValueError, IndexError):
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return timedelta(0) <= age <= GMAIL_RECENT_WINDOW
+
 
 def decode_gmail_body(data: str) -> str:
     """Decode Gmail's URL-safe Base64 message content."""
@@ -231,26 +276,24 @@ def extract_gmail_body(payload: dict) -> str:
         return "\n".join(plain_parts).strip()
 
     if html_parts:
-        content = "\n".join(html_parts)
-        content = re.sub(
-            r"<(script|style)\b[^>]*>.*?</\1>",
-            " ",
-            content,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        content = re.sub(r"<[^>]+>", " ", content)
-        content = html.unescape(content)
-        return re.sub(r"\s+", " ", content).strip()
+        soup = BeautifulSoup("\n".join(html_parts), "html.parser")
+        for tag in soup(["script", "style", "noscript", "iframe", "object", "embed"]):
+            tag.decompose()
+        return re.sub(r"\s+", " ", soup.get_text(" ")).strip()
 
     return ""
 
 
-def process_gmail_message(service, message_id: str) -> dict:
-    """Analyse one Gmail message and create a task when action is required."""
+def process_gmail_message(
+    service,
+    message_id: str,
+    create_task: bool = True,
+    recent_only: bool = False,
+) -> dict:
+    """Analyse one Gmail message; task creation is opt-in per caller."""
 
-    # Prevent processing the same email repeatedly.
     existing = get_gmail_processed_message(message_id)
-    if existing:
+    if existing and not recent_only:
         return existing
 
     message = service.users().messages().get(
@@ -270,6 +313,12 @@ def process_gmail_message(service, message_id: str) -> dict:
     sender = headers.get("from", "Unknown sender")
     message_date = headers.get("date", "")
     thread_id = message.get("threadId", "")
+
+    if recent_only and not gmail_message_is_recent(message_date):
+        raise ValueError("Only Gmail messages from the previous 48 hours can be summarized.")
+
+    if existing:
+        return existing
 
     body = extract_gmail_body(payload)
 
@@ -344,7 +393,7 @@ def process_gmail_message(service, message_id: str) -> dict:
         "Placement",
     }
 
-    if category in student_categories and actions:
+    if create_task and category in student_categories and actions:
 
         # Check again to prevent duplicate tasks.
         existing_task = get_task_by_source("gmail", message_id)
@@ -408,6 +457,7 @@ def gmail_status():
     return jsonify(
         {
             "connected": credentials is not None,
+            "enabled": bool(Config.GMAIL_ENABLED),
             "configured": oauth_configured(),
         }
     )
@@ -426,7 +476,7 @@ def gmail_messages():
         params = {
             "userId": "me",
             "maxResults": 20,
-            "q": "in:anywhere -in:spam -in:trash",
+            "q": GMAIL_RECENT_QUERY,
         }
 
         if page_token:
@@ -449,11 +499,15 @@ def gmail_messages():
                 for header in message.get("payload", {}).get("headers", [])
             }
 
+            message_date = headers.get("date", "")
+            if not gmail_message_is_recent(message_date):
+                continue
+
             messages.append({
                 "id": item["id"],
                 "from": headers.get("from", "Unknown sender"),
                 "subject": headers.get("subject", "(No subject)"),
-                "date": headers.get("date", ""),
+                "date": message_date,
                 "snippet": message.get("snippet", ""),
             })
 
@@ -470,42 +524,68 @@ def gmail_messages():
 
 @app.post("/api/gmail/analyse")
 def gmail_analyse():
-    """Analyse the latest Gmail messages and save their priorities."""
-    service = get_gmail_service()
+    """Legacy bulk endpoint: the showcase summarizes only selected messages."""
+    return json_error(
+        "Bulk Gmail analysis is disabled. Select one recent email to summarize.",
+        410,
+    )
 
+
+@app.post("/api/gmail/messages/<message_id>/summarize")
+def gmail_summarize_message(message_id: str):
+    """Summarize only the Gmail message the user explicitly selected."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message_id):
+        return json_error("Invalid Gmail message id.", 400)
+
+    service = get_gmail_service()
     if service is None:
         return json_error("Gmail is not connected.", 401)
 
     try:
-        result = service.users().messages().list(
-            userId="me",
-            maxResults=20,
-            q="in:anywhere -in:spam -in:trash",
-        ).execute()
-
-        processed = 0
-        failed = 0
-
-        for item in result.get("messages", []):
-            try:
-                process_gmail_message(service, item["id"])
-                processed += 1
-            except Exception:
-                failed += 1
-                app.logger.exception(
-                    "Gmail message analysis failed: %s",
-                    item["id"],
-                )
-
-        return jsonify({
-            "success": True,
-            "processed": processed,
-            "failed": failed,
-        })
-
+        processed = process_gmail_message(
+            service, message_id, create_task=False, recent_only=True
+        )
+        summary = get_summary(processed.get("summary_id", ""))
+        if not summary:
+            return json_error("The selected email could not be summarized.", 500)
+        return jsonify({"summary": summary, "source": "gmail"})
+    except ValueError as error:
+        return json_error(str(error), 400)
     except Exception:
-        app.logger.exception("Gmail analysis failed")
-        return json_error("Unable to analyse Gmail messages.", 500)
+        app.logger.exception("Selected Gmail message summarization failed")
+        return json_error("Unable to summarize the selected email.", 500)
+
+
+@app.post("/api/gmail/disconnect")
+def gmail_disconnect():
+    """Revoke the saved Google token where possible and delete it locally."""
+    token_path = Path(Config.GMAIL_TOKEN_FILE)
+    revoked = False
+
+    try:
+        if token_path.is_file():
+            credentials = Credentials.from_authorized_user_file(
+                str(token_path), GMAIL_SCOPES
+            )
+            token = credentials.refresh_token or credentials.token
+            if token:
+                response = requests.post(
+                    "https://oauth2.googleapis.com/revoke",
+                    params={"token": token},
+                    timeout=8,
+                )
+                revoked = response.status_code == 200
+    except Exception:
+        logger.warning("Google token revocation failed; local token still removed.", exc_info=True)
+
+    try:
+        token_path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Saved Gmail token could not be removed.", exc_info=True)
+
+    session.pop("oauth_state", None)
+    session.pop("oauth_code_verifier", None)
+    return jsonify({"success": True, "revoked": revoked})
 
 
 @app.get("/api/gmail/priority")
@@ -1388,6 +1468,8 @@ def mail_page():
 def google_login():
     credentials_file = Path(Config.GOOGLE_CLIENT_SECRETS_FILE)
 
+    if not Config.GMAIL_ENABLED:
+        return json_error("Gmail showcase is disabled on this server.", 503)
     if not Config.SECRET_KEY_CONFIGURED:
         return json_error(
             "Gmail connection needs a stable SECRET_KEY configured on this server.",
@@ -1415,6 +1497,8 @@ def google_login():
 
 @app.get("/auth/google/callback")
 def google_callback():
+    if not Config.GMAIL_ENABLED:
+        return json_error("Gmail showcase is disabled on this server.", 503)
     if not Config.SECRET_KEY_CONFIGURED:
         return json_error(
             "Gmail connection needs a stable SECRET_KEY configured on this server.",
@@ -1456,12 +1540,7 @@ def google_callback():
         flow.fetch_token(authorization_response=request.url)
 
         credentials = flow.credentials
-        token_path = Path(Config.GMAIL_TOKEN_FILE)
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(
-            credentials.to_json(),
-            encoding="utf-8",
-        )
+        _write_gmail_token(Path(Config.GMAIL_TOKEN_FILE), credentials.to_json())
 
         return redirect("/#mail")
 
