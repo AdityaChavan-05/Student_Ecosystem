@@ -232,12 +232,39 @@ def get_gmail_service(user_id: str | None = None):
     )
 
 
+def google_client_config() -> dict | None:
+    """Load the host's OAuth client JSON from Vercel env or a local file."""
+    raw = (Config.GOOGLE_CLIENT_SECRETS_JSON or "").strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.warning("GOOGLE_CLIENT_SECRETS_JSON is not valid JSON.")
+            return None
+        if isinstance(data, dict) and (
+            isinstance(data.get("web"), dict) or isinstance(data.get("installed"), dict)
+        ):
+            return data
+        logger.warning("GOOGLE_CLIENT_SECRETS_JSON has no web/installed client.")
+        return None
+
+    path = Path(Config.GOOGLE_CLIENT_SECRETS_FILE)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("Google client secrets file could not be read.", exc_info=True)
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def oauth_configured() -> bool:
     """OAuth needs an explicit opt-in, a stable session key and client secrets."""
     return (
         Config.GMAIL_ENABLED
         and Config.SECRET_KEY_CONFIGURED
-        and Path(Config.GOOGLE_CLIENT_SECRETS_FILE).is_file()
+        and google_client_config() is not None
     )
 
 
@@ -1614,8 +1641,6 @@ def mail_page():
 
 @app.get("/auth/google")
 def google_login():
-    credentials_file = Path(Config.GOOGLE_CLIENT_SECRETS_FILE)
-
     if not Config.GMAIL_ENABLED:
         return json_error("Gmail showcase is disabled on this server.", 503)
     if not Config.SECRET_KEY_CONFIGURED:
@@ -1623,15 +1648,16 @@ def google_login():
             "Gmail connection needs a stable SECRET_KEY configured on this server.",
             503,
         )
-    if not credentials_file.is_file():
-        return json_error("Google OAuth credentials file is missing.", 503)
+    client_config = google_client_config()
+    if client_config is None:
+        return json_error("Google OAuth client credentials are missing or invalid.", 503)
 
     user_id = current_user_id()
     if not user_id:
         return json_error("Please sign in before connecting Gmail.", 401)
 
-    flow = Flow.from_client_secrets_file(
-        str(credentials_file),
+    flow = Flow.from_client_config(
+        client_config,
         scopes=GMAIL_SCOPES,
         redirect_uri=Config.GOOGLE_REDIRECT_URI,
     )
@@ -1687,8 +1713,12 @@ def google_callback():
                 400,
             )
 
-        flow = Flow.from_client_secrets_file(
-            Config.GOOGLE_CLIENT_SECRETS_FILE,
+        client_config = google_client_config()
+        if client_config is None:
+            return json_error("Google OAuth client credentials are missing or invalid.", 503)
+
+        flow = Flow.from_client_config(
+            client_config,
             scopes=GMAIL_SCOPES,
             state=expected_state,
             redirect_uri=Config.GOOGLE_REDIRECT_URI,

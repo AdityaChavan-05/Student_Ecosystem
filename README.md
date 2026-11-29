@@ -98,9 +98,9 @@ To activate it:
 
 1. Create one Google Cloud OAuth client of type **Web application** for the host.
 2. Register the exact redirect URI, e.g. `https://<your-domain>/auth/google/callback`.
-3. Put the downloaded client JSON on the server (never in Git) and set `GOOGLE_CLIENT_SECRETS_FILE`.
+3. For a VM/container, put the downloaded client JSON on the server (never in Git) and set `GOOGLE_CLIENT_SECRETS_FILE`. For Vercel, set `GOOGLE_CLIENT_SECRETS_JSON` to that file’s exact JSON contents instead; the gitignored file is not deployed.
 4. Set a stable `SECRET_KEY`, `GMAIL_ENABLED=true` and `GOOGLE_REDIRECT_URI`; optionally set `GMAIL_TOKEN_ENCRYPTION_KEY`.
-5. Add your deployment URL to the OAuth consent screen. Gmail read-only is a sensitive scope: use test users while developing, and submit the app for verification before allowing arbitrary public users.
+5. Add your deployment URL to the OAuth consent screen and register the exact callback URL with the client. Gmail read-only is a sensitive scope: use test users while developing, and submit the app for verification before allowing arbitrary public users.
 
 Leave `GMAIL_ENABLED=false` and no Gmail request is made; signed-in users see that the showcase is not configured.
 
@@ -116,6 +116,9 @@ All settings live in `.env` (see `.env.example`) and are read by `config.py`.
 | `SESSION_LIFETIME_DAYS` | `14` | How long a signed-in session remains valid. |
 | `GMAIL_ENABLED` | `false` | Explicit host opt-in for per-user Gmail connections. Without it no token is read or OAuth route is available. |
 | `GMAIL_TOKEN_ENCRYPTION_KEY` | empty | Extra Fernet key material for Gmail tokens at rest. Falls back to `SECRET_KEY`; changing it requires users to reconnect. |
+| `GOOGLE_CLIENT_SECRETS_FILE` | `credentials.json` | Path to the host's Google OAuth client JSON on a persistent host. |
+| `GOOGLE_CLIENT_SECRETS_JSON` | empty | Exact client JSON contents for Vercel. Takes precedence over the file path. |
+| `GOOGLE_REDIRECT_URI` | local callback | Exact redirect URI registered with Google. Use the deployed HTTPS URL on Vercel. |
 | `FLASK_DEBUG` | `false` | Flask debug mode. |
 | `PORT` | `5000` | Development server port. |
 | `CRON_SECRET` | empty | Shared secret Vercel sends to `/api/social/poll`. Required to enable the protected polling route. |
@@ -271,7 +274,7 @@ Set `SECRET_KEY`, keep `DATABASE_PATH` on a persistent volume (e.g. `/data/stude
 
 ### Vercel
 
-`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to a writable temp path for SQLite. Set a stable `SECRET_KEY` and `CORS_ORIGINS` to the deployment origin. After deploying, open `/api/auth/me` and confirm `"session_key_configured": true`; if it is `false`, the deployment is not receiving `SECRET_KEY` and sign-in will bounce. For Gmail, also set `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback` and a client-secrets file available to the function. Without `GMAIL_ENABLED` or `SECRET_KEY`, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
+`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to a writable temp path for SQLite. Set a stable `SECRET_KEY` and `CORS_ORIGINS` to the deployment origin. After deploying, open `/api/auth/me` and confirm `"session_key_configured": true`; if it is `false`, the deployment is not receiving `SECRET_KEY` and sign-in will bounce. For Gmail, also set `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback`, and `GOOGLE_CLIENT_SECRETS_JSON` containing the exact contents of `credentials.json` (the gitignored file is not deployed). Without `GMAIL_ENABLED`, `SECRET_KEY`, or valid client credentials, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
 
 **Important:** Vercel SQLite is a **demo mode only**. The signed session carries the account identity, so a stable `SECRET_KEY` keeps a user signed in even if a different function instance has an empty database. However, `/tmp` is ephemeral and per-instance, so tasks, bookmarks, summaries, encrypted Gmail tokens and the database can disappear on redeploy or when another instance serves the request. Treat Vercel as a presentation/demo deployment. For real multi-user data, deploy on a VM/container with a persistent `DATABASE_PATH` volume (or replace SQLite with a managed database) and keep `SECRET_KEY` stable. Register the exact redirect URI with Google and keep `credentials.json` out of the repository.
 

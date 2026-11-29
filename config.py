@@ -85,6 +85,9 @@ class Config:
         "GOOGLE_CLIENT_SECRETS_FILE",
         str(BASE_DIR / "credentials.json"),
     )
+    # Vercel cannot deploy the gitignored credentials.json. Set this to the
+    # exact JSON contents instead; it takes precedence over the file path.
+    GOOGLE_CLIENT_SECRETS_JSON = os.getenv("GOOGLE_CLIENT_SECRETS_JSON", "").strip()
     GOOGLE_REDIRECT_URI = os.getenv(
         "GOOGLE_REDIRECT_URI",
         "http://127.0.0.1:5000/auth/google/callback",

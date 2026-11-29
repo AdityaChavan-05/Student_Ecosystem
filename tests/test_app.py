@@ -305,6 +305,31 @@ def test_gmail_opt_in_reports_configured_without_exposing_tokens(client, monkeyp
         assert key not in status
 
 
+def test_gmail_client_config_can_come_from_an_environment_json(client, monkeypatch):
+    payload = {
+        "web": {
+            "client_id": "host-client",
+            "client_secret": "host-secret",
+            "redirect_uris": ["http://127.0.0.1:5000/auth/google/callback"],
+        }
+    }
+    monkeypatch.setattr(
+        application.Config, "GOOGLE_CLIENT_SECRETS_JSON", json.dumps(payload)
+    )
+    monkeypatch.setattr(application.Config, "GMAIL_ENABLED", True)
+    monkeypatch.setattr(application.Config, "SECRET_KEY_CONFIGURED", True)
+    monkeypatch.setattr(
+        application.Config, "GOOGLE_CLIENT_SECRETS_FILE", "does-not-exist.json"
+    )
+
+    assert application.google_client_config() == payload
+    status = client.get("/api/gmail/status").get_json()
+    assert status["configured"] is True
+
+    monkeypatch.setattr(application.Config, "GOOGLE_CLIENT_SECRETS_JSON", "not-json")
+    assert application.google_client_config() is None
+
+
 def test_gmail_recent_window_and_selected_id_validation(client):
     from datetime import datetime, timedelta, timezone
     from email.utils import format_datetime

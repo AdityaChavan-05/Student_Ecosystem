@@ -30,7 +30,7 @@ Student_Ecosystem/
   templates/index.html
   static/js/{core,views,tools,app}.js
   static/css/app.css
-  tests/test_app.py      # 64 passing regression tests
+  tests/test_app.py      # 65 passing regression tests
   requirements.txt
   pyproject.toml
   vercel.json
@@ -117,10 +117,11 @@ Earlier commits already on `main`:
 39. Encrypted per-user Gmail tokens with `cryptography.fernet.Fernet`, storing only ciphertext in SQLite. The key comes from `GMAIL_TOKEN_ENCRYPTION_KEY` or is derived from `SECRET_KEY`.
 40. Removed `GMAIL_TOKEN_FILE` and every browser-side token path; Gmail OAuth state and PKCE live in the Flask session, and disconnect revokes/deletes the user's token.
 41. Kept Gmail read-only: 48-hour recent messages, one selected email per summary, no background scanning, and `410` for the legacy bulk-analysis endpoint.
-42. Updated docs and the regression suite: 64 tests now cover signup/login/logout, CSRF rejection, cross-account isolation, encrypted token storage, the auth gate markup and absence of secrets in JS bundles.
+42. Updated docs and the regression suite: 65 tests now cover signup/login/logout, CSRF rejection, cross-account isolation, encrypted token storage, the auth gate markup and absence of secrets in JS bundles.
 43. Bumped static asset URLs to `?v=11` after the auth UI and CSS changes.
 44. Made the signed session self-contained so sign-in does not bounce on Vercel when a different function instance has an empty SQLite file; workspace data remains ephemeral there.
 45. Added a non-secret `session_key_configured` flag to `/api/auth/me` so deployments can confirm they are receiving `SECRET_KEY`.
+46. Added `GOOGLE_CLIENT_SECRETS_JSON` so Vercel can receive the OAuth client JSON through an environment variable; it takes precedence over the gitignored local file.
 
 ## 6. Bugs identified
 
@@ -176,7 +177,7 @@ Automated checks covered:
 ## 9. Test results
 
 - `python -m py_compile`: passed.
-- `python -m pytest`: **64 passed**.
+- `python -m pytest`: **65 passed**.
 - `git diff --check`: passed.
 - Secret scan: no hardcoded key values in the working tree; only the placeholder in `README.md` and empty environment entries in `.env.example`.
 
@@ -240,7 +241,7 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 
 ## 18. Environment variable names only (never values)
 
-`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `SESSION_LIFETIME_DAYS`, `GMAIL_ENABLED`, `GMAIL_TOKEN_ENCRYPTION_KEY`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_REDIRECT_URI`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `THREADS_API_HOST`, `THREADS_GRAPH_VERSION`, `THREADS_DISCOVERY_USERNAMES`, `THREADS_WATCH_LIMIT`.
+`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `SESSION_LIFETIME_DAYS`, `GMAIL_ENABLED`, `GMAIL_TOKEN_ENCRYPTION_KEY`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_CLIENT_SECRETS_JSON`, `GOOGLE_REDIRECT_URI`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `THREADS_API_HOST`, `THREADS_GRAPH_VERSION`, `THREADS_DISCOVERY_USERNAMES`, `THREADS_WATCH_LIMIT`.
 
 ## 19. Exact next steps to continue
 
@@ -273,7 +274,7 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - Gmail is a host-configured, per-account opt-in showcase guarded by `GMAIL_ENABLED`. It uses the exact read-only Gmail scope, validates state and PKCE in the Flask session, encrypts tokens in SQLite per user, lists only messages from the previous 48 hours, summarizes only a message the user selects, and disconnects by revoking/deleting that user's token.
 - The old automatic/bulk Gmail analysis UI was removed and `/api/gmail/analyse` now returns `410`. No background Gmail scanning or token/localStorage access exists in the frontend.
 - `SESSION_COOKIE_HTTPONLY`, `SameSite=Lax` and HTTPS-only cookies (except documented localhost development) harden the OAuth session.
-- Test suite: 64 passing locally. Live Google OAuth, Vercel runtime and authorized Instagram/Threads APIs remain unverified in this environment.
+- Test suite: 65 passing locally. Live Google OAuth, Vercel runtime and authorized Instagram/Threads APIs remain unverified in this environment.
 
 ## 22. Multi-user accounts and per-user Gmail
 
