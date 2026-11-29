@@ -1305,6 +1305,46 @@ kbd + kbd { margin-left: 3px; }
 .apply-link:hover { transform: translateY(-1px); opacity: 0.9; }
 .apply-link .icon { width: 13px; height: 13px; }
 
+.opp-poster {
+  position: relative;
+  margin: -19px -19px 14px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--track, var(--primary)) 22%, var(--surface-2)), var(--surface-2));
+  border-bottom: 1px solid var(--line);
+}
+
+.opp-poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.opp-poster.poster-missing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 30% 30%, color-mix(in srgb, var(--track, var(--primary)) 28%, transparent), transparent 55%),
+    radial-gradient(circle at 75% 70%, color-mix(in srgb, var(--track, var(--primary)) 18%, transparent), transparent 60%);
+}
+
+.pill-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--mint) 13%, transparent);
+  color: var(--mint);
+}
+.pill-verified .icon { width: 11px; height: 11px; }
+
+.opp-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.opp-source .icon { width: 12px; height: 12px; color: var(--mint); }
+.opp-source:hover { color: var(--primary); }
+
 /* ---------- News ---------- */
 .news-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; align-items: start; }
 
@@ -1350,6 +1390,27 @@ kbd + kbd { margin-left: 3px; }
 
 .news-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 3px; }
 .news-foot .spacer { flex: 1; }
+
+.news-why {
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 15%, transparent);
+}
+.news-why span { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 750; letter-spacing: 0.11em; text-transform: uppercase; color: var(--primary); margin-bottom: 4px; }
+.news-why span .icon { width: 11px; height: 11px; }
+.news-why p { font-size: 12px; line-height: 1.55; color: var(--ink); }
+
+.news-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.news-link .icon { width: 12px; height: 12px; }
 
 /* ---------- Mail ---------- */
 .mail-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.7fr); gap: 18px; align-items: start; }

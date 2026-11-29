@@ -65,6 +65,7 @@ from database import (
     delete_task,
     get_cached_value,
     get_gmail_processed_message,
+    get_news_seen,
     list_gmail_processed_messages,
     save_gmail_processed_message,
     update_gmail_alert_status,
@@ -86,6 +87,11 @@ from database import (
     list_tasks,
     mark_social_alerts_read,
     new_id,
+    prune_events,
+    prune_expired_events,
+    prune_news_seen,
+    recent_news_titles,
+    record_news_seen,
     record_social_posts,
     search_all,
     set_cached_value,
@@ -94,8 +100,10 @@ from database import (
     update_resource,
     update_settings,
     update_task,
+    upsert_opportunity,
 )
-from news_fetcher import BRANCH_FILTERS, fetch_news
+from event_fetcher import fetch_events
+from news_fetcher import BRANCH_FILTERS, canonical_news_key, fetch_news
 from seed_data import seed_opportunities
 from social_fetcher import (
     fetch_instagram_watch_updates,
@@ -114,6 +122,7 @@ logger = logging.getLogger("student-ecosystem")
 # One upstream fetch at a time per process. Different tabs/limits share the
 # same canonical feed, so we never fetch the same RSS query twice needlessly.
 _NEWS_FETCH_LOCK = threading.Lock()
+_EVENTS_FETCH_LOCK = threading.Lock()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
@@ -617,6 +626,71 @@ def _filter_news_by_query(articles: list[dict], query: str) -> list[dict]:
     return filtered
 
 
+def _news_item_key(article: dict) -> str:
+    """Canonical identity used to remember which stories were already shown."""
+    key = str(article.get("item_key") or "").strip()
+    if key:
+        return key
+    return canonical_news_key(
+        article.get("link", ""), article.get("title", "")
+    )
+
+
+def _news_cache_is_current(cached: dict) -> bool:
+    """A cache from an earlier calendar day must not survive midnight."""
+    as_of = str(cached.get("as_of_date") or "")
+    return not as_of or as_of == today().isoformat()
+
+
+def _record_visible_news(articles: list[dict]) -> None:
+    """Remember shown stories so they are not repeated on later days."""
+    items = [
+        {"item_key": _news_item_key(article), "title": article.get("title", "")}
+        for article in articles
+        if not article.get("fallback")
+    ]
+    try:
+        record_news_seen(items)
+    except Exception:
+        logger.info("Could not record shown news; continuing without history.")
+
+
+def _drop_already_shown_news(articles: list[dict]) -> tuple[list[dict], int]:
+    """Remove stories first shown on an earlier day.
+
+    Same-day repeats are allowed (a refresh during the day can keep a story),
+    but yesterday's feed is never recycled. Fallback/curated items are always
+    kept so a quiet day still renders something honest.
+    """
+    day = today().isoformat()
+    keys = [
+        _news_item_key(article)
+        for article in articles
+        if not article.get("fallback")
+    ]
+    try:
+        seen = get_news_seen(keys)
+    except Exception:
+        logger.info("Could not read news history; keeping the fresh feed.")
+        seen = {}
+
+    kept: list[dict] = []
+    dropped = 0
+    for article in articles:
+        if article.get("fallback"):
+            kept.append(article)
+            continue
+        key = _news_item_key(article)
+        info = seen.get(key) or {}
+        first_seen = str(info.get("first_seen_date") or "")
+        if first_seen and first_seen < day:
+            dropped += 1
+            continue
+        article["item_key"] = key
+        kept.append(article)
+    return kept, dropped
+
+
 def _news_payload(
     cached: dict,
     limit: int,
@@ -629,10 +703,13 @@ def _news_payload(
     articles = _filter_news_by_query(
         list(cached.get("articles") or []), query
     )[:limit]
+    if cached.get("as_of_date"):
+        _record_visible_news(articles)
     payload = {
         "branch": cached.get("branch") or "Computer Science",
         "ai_mode": cached.get("ai_mode") or ("ai" if ai_available() else "heuristic"),
         "updated_at": cached.get("updated_at") or iso_now(),
+        "as_of_date": cached.get("as_of_date") or today().isoformat(),
         "cached": True,
         "stale": stale,
         "count": len(articles),
@@ -651,18 +728,22 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
     The cache key is independent of ``limit`` and ``q``: every tab, teaser and
     briefing reuses the same upstream RSS fetch. A throttled provider can fall
     back to a recently expired feed instead of an invented or sparse result.
+
+    A story is shown only on the first day it appears. The ``news_seen`` table
+    records every visible story, so tomorrow's feed is genuinely new rather
+    than a rerun of yesterday's headlines.
     """
     key = cache_key("news-feed", branch)
     if not force_refresh:
         cached = get_cached_value(key)
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and _news_cache_is_current(cached):
             return _news_payload(cached, limit, query)
 
     with _NEWS_FETCH_LOCK:
         # Another tab may have refreshed the feed while we waited for the lock.
         if not force_refresh:
             cached = get_cached_value(key)
-            if isinstance(cached, dict):
+            if isinstance(cached, dict) and _news_cache_is_current(cached):
                 return _news_payload(cached, limit, query)
 
         stale = get_cached_value(
@@ -695,6 +776,7 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
                 "branch": branch,
                 "ai_mode": "ai" if ai_available() else "heuristic",
                 "updated_at": iso_now(),
+                "as_of_date": today().isoformat(),
                 "cached": False,
                 "stale": False,
                 "count": 0,
@@ -704,12 +786,24 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
                 "notice": "News sources are temporarily unavailable. Please try again later.",
             }
 
+        # Drop anything first shown on an earlier day, then summarise what is
+        # genuinely new. Fallbacks survive so the card is never blank.
+        fetched_articles, dropped = _drop_already_shown_news(fetched_articles)
+        if dropped:
+            logger.info("News: skipped %s story(ies) already shown on an earlier day.", dropped)
+
         try:
-            summaries = summarize_news_batch(fetched_articles)
+            summaries = summarize_news_batch(fetched_articles, branch)
         except Exception:
             logger.exception("News summarisation failed; using feed text only.")
             summaries = [
-                {"tldr": item.get("description", "")[:280], "bullets": [], "tags": [], "mode": "heuristic"}
+                {
+                    "tldr": item.get("description", "")[:280],
+                    "bullets": [],
+                    "why": "",
+                    "tags": [],
+                    "mode": "heuristic",
+                }
                 for item in fetched_articles
             ]
 
@@ -718,6 +812,7 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
             results.append(
                 {
                     "id": hash_id("news_", article.get("link") or article.get("title", "")),
+                    "item_key": _news_item_key(article),
                     "title": article.get("title", ""),
                     "link": article.get("link", ""),
                     "source": article.get("source", "Engineering publisher"),
@@ -725,9 +820,11 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
                     "summary": summary.get("tldr", ""),
                     "tldr": summary.get("tldr", ""),
                     "bullets": summary.get("bullets", []),
+                    "why": summary.get("why", ""),
                     "tags": summary.get("tags") or article.get("tags", []),
                     "summary_mode": summary.get("mode", "heuristic"),
                     "published_at": article.get("published_at"),
+                    "student_score": article.get("student_score", 0),
                     "fallback": bool(article.get("fallback")),
                     "branch": branch,
                 }
@@ -737,11 +834,13 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
             "branch": branch,
             "ai_mode": "ai" if ai_available() else "heuristic",
             "updated_at": iso_now(),
+            "as_of_date": today().isoformat(),
             "cached": False,
             "stale": False,
             "source_status": fetched.get("source_status") or {},
         }
         visible = _filter_news_by_query(results, query)[:limit]
+        _record_visible_news(visible)
         payload = {
             **common,
             "count": len(visible),
@@ -758,6 +857,11 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
             {**common, "count": len(results), "articles": results, "query": ""},
             ttl_minutes=Config.NEWS_CACHE_MINUTES,
         )
+        # Keep the seen history bounded without touching today's rows.
+        try:
+            prune_news_seen(Config.NEWS_SEEN_DAYS)
+        except Exception:
+            logger.info("News history prune skipped.")
         return payload
 
 
@@ -915,6 +1019,42 @@ def load_campus(limit: int, force_refresh: bool = False, category: str = "", que
     return payload
 
 
+EVENT_SOURCE_LABELS = {
+    "devfolio": ("Devfolio", "https://devfolio.co/hackathons"),
+    "devpost": ("Devpost", "https://devpost.com/hackathons"),
+    "mlh": ("Major League Hacking", "https://mlh.io/seasons"),
+    "luma": ("Luma", "https://lu.ma/discover"),
+    "mitwpu": ("MIT-WPU", "https://mitwpu.edu.in"),
+    "curated": ("Curated directory", ""),
+}
+
+
+def _format_event_dates(starts_at: str, ends_at: str, fallback: str = "") -> str:
+    """Human date range such as ``12–14 Dec 2026`` without inventing dates."""
+    starts_at = (starts_at or "")[:10]
+    ends_at = (ends_at or "")[:10]
+    if not starts_at:
+        return fallback or ""
+
+    def parse(value: str):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return None
+
+    start = parse(starts_at)
+    end = parse(ends_at)
+    if start is None:
+        return fallback or starts_at
+    if end is None or ends_at == starts_at:
+        return start.strftime("%d %b %Y")
+    if start.year == end.year and start.month == end.month:
+        return f"{start.day}–{end.day} {start.strftime('%b %Y')}"
+    if start.year == end.year:
+        return f"{start.strftime('%d %b')} – {end.strftime('%d %b %Y')}"
+    return f"{start.strftime('%d %b %Y')} – {end.strftime('%d %b %Y')}"
+
+
 def decorate_opportunities(items: list[dict]) -> list[dict]:
     saved = {
         bookmark["item_key"]
@@ -931,8 +1071,146 @@ def decorate_opportunities(items: list[dict]) -> list[dict]:
             if not item.get("deadline")
             else ("Closed" if (entry["days_left"] or 0) < 0 else f"{entry['days_left']} days left")
         )
+        entry["date_label"] = _format_event_dates(
+            item.get("starts_at", ""),
+            item.get("ends_at", ""),
+            item.get("date_label", ""),
+        )
+        label, default_url = EVENT_SOURCE_LABELS.get(
+            str(item.get("source") or "curated"),
+            ("Official source", ""),
+        )
+        entry["origin"] = label
+        entry["origin_url"] = item.get("source_url") or default_url
         decorated.append(entry)
     return decorated
+
+
+def load_events(
+    track: str = "All",
+    mode: str = "All",
+    deadline: str = "",
+    query: str = "",
+    limit: int = 60,
+    force_refresh: bool = False,
+) -> dict:
+    """Return verified live events, merged with the evergreen directory.
+
+    Live rows are refreshed from the official platform APIs and stored in the
+    database. If every source is down, the last good rows remain visible and
+    are marked stale instead of disappearing.
+    """
+    key = cache_key("events", "feed")
+    cached = None if force_refresh else get_cached_value(key)
+    as_of = today().isoformat()
+
+    if isinstance(cached, dict) and str(cached.get("as_of_date") or "") == as_of:
+        payload = dict(cached)
+        payload["cached"] = True
+    else:
+        with _EVENTS_FETCH_LOCK:
+            cached = None if force_refresh else get_cached_value(key)
+            if isinstance(cached, dict) and str(cached.get("as_of_date") or "") == as_of:
+                payload = dict(cached)
+                payload["cached"] = True
+            else:
+                try:
+                    fetched = fetch_events(Config.MAX_EVENTS)
+                except Exception:
+                    logger.exception("Live event fetch failed.")
+                    fetched = {"events": [], "source_status": {}, "fetched_at": iso_now()}
+
+                events = fetched.get("events") or []
+                status = fetched.get("source_status") or {}
+                for event in events:
+                    try:
+                        upsert_opportunity(event)
+                    except Exception:
+                        logger.info("Could not store event %s", event.get("title"))
+
+                # Only prune a source that answered successfully; an outage
+                # must not erase rows that are still valid.
+                for source, state in status.items():
+                    if state == "ok":
+                        ids = [
+                            event["id"]
+                            for event in events
+                            if event.get("source") == source
+                        ]
+                        prune_events(source, ids)
+                prune_expired_events()
+
+                items = decorate_opportunities(list_opportunities())
+                live_count = sum(1 for item in items if item.get("is_live"))
+                payload = {
+                    "count": len(items),
+                    "events": items,
+                    "opportunities": items,
+                    "live_count": live_count,
+                    "tracks": sorted({item["track"] for item in items if item.get("track")}),
+                    "modes": ["Online", "In-Person", "Hybrid"],
+                    "source_status": status,
+                    "sources": {
+                        name: label for name, (label, _url) in EVENT_SOURCE_LABELS.items()
+                    },
+                    "updated_at": iso_now(),
+                    "as_of_date": as_of,
+                    "cached": False,
+                    "stale": not bool(events) and bool(items),
+                }
+                set_cached_value(
+                    key, payload, ttl_minutes=Config.EVENTS_CACHE_MINUTES
+                )
+
+    items = list(payload.get("events") or [])
+    if track and track != "All":
+        items = [item for item in items if item.get("track") == track]
+    if mode and mode != "All":
+        items = [item for item in items if item.get("mode") == mode]
+    if deadline == "7":
+        items = [
+            item for item in items
+            if item.get("deadline") and (days_left(item["deadline"]) or 0) <= 7
+        ]
+    elif deadline == "30":
+        items = [
+            item for item in items
+            if item.get("deadline") and (days_left(item["deadline"]) or 0) <= 30
+        ]
+    elif deadline == "open":
+        items = [
+            item for item in items
+            if not item.get("deadline") or (days_left(item["deadline"]) or 0) >= 0
+        ]
+    if query:
+        needle = query.lower()
+        items = [
+            item for item in items
+            if needle in " ".join(
+                str(item.get(field) or "")
+                for field in ("title", "organizer", "description", "location")
+            ).lower()
+            or any(needle in str(tag).lower() for tag in item.get("tags") or [])
+        ]
+
+    items.sort(
+        key=lambda item: (
+            0 if item.get("deadline") else 1,
+            str(item.get("deadline") or "9999-12-31"),
+            str(item.get("starts_at") or "9999-12-31"),
+            str(item.get("title") or ""),
+        )
+    )
+    return {
+        **payload,
+        "count": len(items[: max(1, limit)]),
+        "events": items[: max(1, limit)],
+        "opportunities": items[: max(1, limit)],
+        "track": track,
+        "mode": mode,
+        "deadline": deadline,
+        "query": query,
+    }
 
 
 def build_briefing(force: bool = False) -> dict:
@@ -953,6 +1231,10 @@ def build_briefing(force: bool = False) -> dict:
         logger.info("News feed unavailable while building briefing.")
     news_cached = get_cached_value(cache_key("news-feed", branch))
     news = (news_cached or {}).get("articles", [])[:2] if isinstance(news_cached, dict) else []
+    try:
+        recent = recent_news_titles(days=2, limit=8)
+    except Exception:
+        recent = []
 
     context = {
         "student": profile.get("name", "Student"),
@@ -964,9 +1246,23 @@ def build_briefing(force: bool = False) -> dict:
             for item in campus
         ],
         "opportunities": [
-            {"title": item.get("title"), "deadline": item.get("deadline")} for item in opportunities
+            {
+                "title": item.get("title"),
+                "deadline": item.get("deadline"),
+                "date_label": item.get("date_label"),
+            }
+            for item in opportunities
         ],
-        "news": [{"title": item.get("title")} for item in news],
+        "news": [
+            {
+                "title": item.get("title"),
+                "published_at": item.get("published_at"),
+                "why": item.get("why"),
+                "source": item.get("source"),
+            }
+            for item in news
+        ],
+        "recent_headlines": [item.get("title") for item in recent],
     }
     briefing = generate_briefing(context, force=force)
     briefing["generated_at"] = iso_now()
@@ -1426,8 +1722,8 @@ def social_alerts_read():
     return jsonify({"marked": marked, "stats": get_stats()})
 
 
-@app.get("/api/opportunities")
-def opportunities_api():
+@app.get("/api/events")
+def events_api():
     track = (request.args.get("track") or "All").strip()
     mode = (request.args.get("mode") or "All").strip()
     deadline = (request.args.get("deadline") or "").strip()
@@ -1435,30 +1731,93 @@ def opportunities_api():
     saved_only = (request.args.get("saved", "false") or "").lower() == "true"
     force_refresh = (request.args.get("refresh", "false") or "").lower() == "true"
 
-    # Curated listings are local; "refresh" rolls expired recurring deadlines
-    # forward rather than pretending that a live provider was contacted.
-    if force_refresh:
-        try:
-            seed_opportunities()
-        except Exception:
-            logger.info("Opportunity roll-forward failed; showing saved listings.")
+    try:
+        limit = int(request.args.get("limit", Config.MAX_EVENTS))
+    except (TypeError, ValueError):
+        return json_error("The limit must be a number.")
+    if not 1 <= limit <= Config.MAX_EVENTS:
+        return json_error(f"Limit must be between 1 and {Config.MAX_EVENTS}.")
 
-    items = decorate_opportunities(
-        list_opportunities(track=track, mode=mode, deadline_window=deadline, query=query)
-    )
+    try:
+        payload = load_events(
+            track=track,
+            mode=mode,
+            deadline=deadline,
+            query=query,
+            limit=limit,
+            force_refresh=force_refresh,
+        )
+    except Exception:
+        logger.exception("Events feed failed.")
+        return json_error("Events are temporarily unavailable. Please try again.", 503)
+
     if saved_only:
-        items = [item for item in items if item["saved"]]
+        payload["events"] = [item for item in payload["events"] if item.get("saved")]
+        payload["opportunities"] = payload["events"]
+        payload["count"] = len(payload["events"])
+    return jsonify(payload)
 
-    tracks = sorted({item["track"] for item in list_opportunities()})
-    modes = ["Online", "In-Person", "Hybrid"]
+
+@app.get("/api/opportunities")
+def opportunities_api():
+    """Backward-compatible alias for the old opportunity radar."""
+    return events_api()
+
+
+@app.route("/api/events/refresh", methods=["GET", "POST"])
+def refresh_events_cron():
+    """Daily Vercel Cron entry point that refreshes the live event feed."""
+
+    if not cron_request_authorized():
+        return json_error("Unauthorized.", 401)
+
+    try:
+        seed_opportunities()
+    except Exception:
+        logger.info("Curated event seed refresh failed; continuing with live rows.")
+
+    try:
+        invalidate_cache_prefix("events:")
+        payload = load_events(force_refresh=True)
+    except Exception:
+        logger.exception("Scheduled event refresh failed.")
+        return json_error("Event refresh failed.", 503)
 
     return jsonify(
         {
-            "count": len(items),
-            "opportunities": items,
-            "tracks": tracks,
-            "modes": modes,
-            "updated_at": iso_now(),
+            "status": "ok",
+            "count": payload.get("count", 0),
+            "live_count": payload.get("live_count", 0),
+            "source_status": payload.get("source_status", {}),
+            "stats": get_stats(),
+        }
+    )
+
+
+@app.route("/api/news/refresh", methods=["GET", "POST"])
+def refresh_news_cron():
+    """Daily Vercel Cron entry point that builds a fresh, non-repeating feed."""
+
+    if not cron_request_authorized():
+        return json_error("Unauthorized.", 401)
+
+    branch = (request.args.get("branch") or get_settings().get("branch") or "Computer Science").strip()
+    if branch not in BRANCH_MAPPINGS:
+        branch = "Computer Science"
+    try:
+        invalidate_cache_prefix("news-feed:")
+        payload = load_news(branch, Config.DEFAULT_NEWS_LIMIT, force_refresh=True)
+    except Exception:
+        logger.exception("Scheduled news refresh failed.")
+        return json_error("News refresh failed.", 503)
+
+    return jsonify(
+        {
+            "status": "ok",
+            "branch": branch,
+            "count": payload.get("count", 0),
+            "as_of_date": payload.get("as_of_date"),
+            "stats": get_stats(),
         }
     )
 

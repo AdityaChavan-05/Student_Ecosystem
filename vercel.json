@@ -22,6 +22,14 @@
   ],
   "crons": [
     {
+      "path": "/api/events/refresh",
+      "schedule": "30 0 * * *"
+    },
+    {
+      "path": "/api/news/refresh",
+      "schedule": "45 0 * * *"
+    },
+    {
       "path": "/api/social/poll",
       "schedule": "0 6 * * *"
     }

@@ -56,6 +56,7 @@ const state = {
   campusUpdated: "",
   opportunities: [],
   oppTracks: [],
+  oppMeta: null,
   news: [],
   newsMeta: null,
   summaries: [],

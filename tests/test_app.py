@@ -119,7 +119,6 @@ def test_ui_hides_provider_and_raw_api_payloads():
         "MIT-WPU official",
         "state.features.model",
         "state.features.ai_mode",
-        "item.source",
         "summary.sender",
         "message.sender",
     ):
@@ -173,6 +172,9 @@ def test_news_briefings(client):
     article = data["articles"][0]
     assert article["title"]
     assert article.get("tldr")
+    assert data["as_of_date"], "each edition carries the date it was built for"
+    assert article.get("item_key"), "stories need a stable identity for the seen history"
+    assert "source" in article
 
 
 def test_news_query_filters_cached_feed(client):
@@ -841,7 +843,7 @@ def test_rss_429_stops_after_bounded_retry(monkeypatch):
 
     result = news_fetcher.fetch_news("Computer Science", limit=3)
 
-    assert len(calls) == 4, "two feeds x one retry each; no aggressive loop"
+    assert len(calls) == 6, "three feeds x one retry each; no aggressive loop"
     assert result["throttled"] is True
     assert result["source_status"]["google"] == "throttled"
     assert result["articles"], "a clearly-marked curated list is still returned"
@@ -954,3 +956,175 @@ def test_throttled_news_prefers_recent_cached_feed(monkeypatch):
     assert payload["stale"] is True
     assert payload["articles"][0]["title"] == "Last known good story"
     assert "throttled" in payload["notice"]
+
+
+def test_news_skips_stories_seen_on_an_earlier_day(monkeypatch):
+    articles = [
+        {
+            "title": "Brand new chip story",
+            "link": "https://example.com/fresh-chip-story",
+            "item_key": "fresh-chip-story",
+            "description": "A genuinely new story for today's feed.",
+        },
+        {
+            "title": "Yesterday's repeated story",
+            "link": "https://example.com/old-chip-story",
+            "item_key": "old-chip-story",
+            "description": "This was already shown yesterday.",
+        },
+    ]
+    recorded = []
+
+    monkeypatch.setattr(application, "get_cached_value", lambda key, **kwargs: None)
+    monkeypatch.setattr(application, "set_cached_value", lambda key, value, **kwargs: True)
+    monkeypatch.setattr(
+        application,
+        "fetch_news",
+        lambda branch, limit: {
+            "articles": articles,
+            "throttled": False,
+            "source_status": {"google": "ok"},
+        },
+    )
+    monkeypatch.setattr(
+        application,
+        "get_news_seen",
+        lambda keys: {"old-chip-story": {"first_seen_date": "2000-01-01"}},
+    )
+    monkeypatch.setattr(
+        application,
+        "record_news_seen",
+        lambda items: recorded.extend(items) or len(items),
+    )
+    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(
+        application,
+        "summarize_news_batch",
+        lambda items, branch="": [
+            {"tldr": "Brief", "bullets": [], "why": "Useful", "tags": [], "mode": "heuristic"}
+            for _ in items
+        ],
+    )
+
+    payload = application.load_news("Computer Science", 5)
+
+    assert [item["title"] for item in payload["articles"]] == ["Brand new chip story"]
+    assert [item["item_key"] for item in recorded] == ["fresh-chip-story"]
+
+
+def test_news_cache_from_an_earlier_day_is_rebuilt(monkeypatch):
+    cached = {
+        "branch": "Computer Science",
+        "ai_mode": "heuristic",
+        "as_of_date": "2000-01-01",
+        "articles": [
+            {
+                "title": "Yesterday's cached edition",
+                "link": "https://example.com/yesterday-edition",
+                "item_key": "yesterday-edition",
+            }
+        ],
+    }
+    calls = []
+
+    def fake_get(key, **kwargs):
+        if kwargs.get("allow_stale"):
+            return None
+        return cached
+
+    def fake_fetch(branch, limit):
+        calls.append(limit)
+        return {
+            "articles": [
+                {
+                    "title": "Today's fresh edition",
+                    "link": "https://example.com/today-edition",
+                    "item_key": "today-edition",
+                    "description": "New day, new story.",
+                }
+            ],
+            "throttled": False,
+            "source_status": {"google": "ok"},
+        }
+
+    monkeypatch.setattr(application, "get_cached_value", fake_get)
+    monkeypatch.setattr(application, "set_cached_value", lambda key, value, **kwargs: True)
+    monkeypatch.setattr(application, "fetch_news", fake_fetch)
+    monkeypatch.setattr(application, "get_news_seen", lambda keys: {})
+    monkeypatch.setattr(application, "record_news_seen", lambda items: len(items))
+    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(
+        application,
+        "summarize_news_batch",
+        lambda items, branch="": [
+            {"tldr": "Brief", "bullets": [], "why": "Useful", "tags": [], "mode": "heuristic"}
+            for _ in items
+        ],
+    )
+
+    payload = application.load_news("Computer Science", 3)
+
+    assert calls == [application.Config.MAX_NEWS_LIMIT]
+    assert payload["articles"][0]["title"] == "Today's fresh edition"
+    assert payload["as_of_date"] == application.today().isoformat()
+
+
+def test_events_endpoint_exposes_posters_dates_and_sources(client, monkeypatch):
+    sample = {
+        "id": "opp-test-live-event",
+        "title": "Test Live Hackathon",
+        "organizer": "Test Community",
+        "description": "A real-looking event used to verify the API contract.",
+        "why": "Good practice for students.",
+        "track": "Hackathon",
+        "mode": "Online",
+        "location": "Pune",
+        "deadline": "2027-01-10",
+        "starts_at": "2027-01-12",
+        "ends_at": "2027-01-14",
+        "date_label": "",
+        "prize": "Certificates",
+        "perks": "Mentors",
+        "url": "https://example.com/test-live-hackathon",
+        "source_url": "https://devfolio.co/hackathons",
+        "poster_url": "https://example.com/poster.png",
+        "verified": True,
+        "tags": ["hackathon"],
+        "source": "devfolio",
+    }
+    monkeypatch.setattr(
+        application,
+        "fetch_events",
+        lambda limit: {
+            "events": [sample],
+            "source_status": {"devfolio": "ok"},
+            "fetched_at": application.iso_now(),
+        },
+    )
+    monkeypatch.setattr(application, "prune_events", lambda source, ids: 0)
+    monkeypatch.setattr(application, "prune_expired_events", lambda: 0)
+    application.invalidate_cache_prefix("events:")
+
+    response = client.get("/api/events?refresh=true")
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["source_status"]["devfolio"] == "ok"
+    assert data["live_count"] >= 1
+    event = next(item for item in data["events"] if item["id"] == sample["id"])
+    assert event["poster_url"] == "https://example.com/poster.png"
+    assert event["date_label"] == "12–14 Jan 2027"
+    assert event["origin"] == "Devfolio"
+    assert event["origin_url"] == "https://devfolio.co/hackathons"
+    assert event["verified"] is True
+    assert event["is_live"] is True
+
+    alias = client.get("/api/opportunities?limit=60").get_json()
+    assert any(item["id"] == sample["id"] for item in alias["opportunities"])
+
+
+def test_event_cron_requires_secret(client, monkeypatch):
+    monkeypatch.setattr(application.Config, "CRON_SECRET", "")
+    response = client.post("/api/events/refresh")
+    assert response.status_code == 401
+    response = client.post("/api/news/refresh")
+    assert response.status_code == 401
