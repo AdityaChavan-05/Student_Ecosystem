@@ -130,6 +130,12 @@ def test_ui_hides_provider_and_raw_api_payloads():
     assert "New campus posts will appear here" in scripts
     assert 'id="campus-latest"' in template
 
+    # News and events share one accessible grid/list control per feed.
+    assert template.count('data-action="set-view-mode"') == 4
+    assert 'id="i-grid"' in template and 'id="i-list"' in template
+    assert "newsViewMode" in scripts and "oppViewMode" in scripts
+    assert "news-grid.is-list" in (root / "static" / "css" / "app.css").read_text(encoding="utf-8")
+
 
 def test_profile_round_trip(client):
     response = client.patch(
@@ -194,12 +200,16 @@ def test_social_updates_are_honest_without_credentials(client, monkeypatch):
     monkeypatch.setattr(application.Config, "LINKEDIN_AUTHOR_URNS", ())
     monkeypatch.setattr(application.Config, "INSTAGRAM_ACCESS_TOKEN", "")
     monkeypatch.setattr(application.Config, "INSTAGRAM_USER_ID", "")
+    monkeypatch.setattr(application.Config, "THREADS_ACCESS_TOKEN", "")
+    monkeypatch.setattr(application.Config, "THREADS_USER_ID", "")
+    monkeypatch.setattr(application.Config, "THREADS_DISCOVERY_USERNAMES", ())
 
     data = client.get("/api/social-updates?limit=7").get_json()
     assert data["count"] == 0
     assert data["updates"] == []
     assert data["profiles"][0]["label"] == "MIT-WPU LinkedIn"
     assert data["status"]["linkedin"] is False
+    assert data["status"]["threads"] is False
     assert "officially authorised" in data["note"]
 
 
@@ -839,7 +849,9 @@ def test_rss_429_stops_after_bounded_retry(monkeypatch):
     monkeypatch.setattr(news_fetcher, "_retry_delay", lambda response=None, attempt=1: 0.0)
     monkeypatch.setattr(news_fetcher.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(news_fetcher.SESSION, "get", fake_get)
-    monkeypatch.setattr(news_fetcher, "fetch_publication_feeds", lambda per_feed=12: [])
+    monkeypatch.setattr(
+        news_fetcher, "fetch_publication_feeds", lambda per_feed=12, statuses=None: []
+    )
 
     result = news_fetcher.fetch_news("Computer Science", limit=3)
 
@@ -1128,3 +1140,148 @@ def test_event_cron_requires_secret(client, monkeypatch):
     assert response.status_code == 401
     response = client.post("/api/news/refresh")
     assert response.status_code == 401
+
+
+def test_news_entry_extracts_real_image_and_iso_date():
+    import news_fetcher
+    from types import SimpleNamespace
+
+    entry = {
+        "title": "Engineering students in Pune build a new campus tool",
+        "link": "https://example.com/pune-engineering-story",
+        "summary": '<p>Campus research summary.</p><img src="https://example.com/inline.jpg">',
+        "published": "2026-11-28T10:00:00Z",
+        "source": {"title": "Example Publisher"},
+        "media_thumbnail": [{"url": "//example.com/thumb.png"}],
+    }
+
+    articles = news_fetcher._entries_to_articles(SimpleNamespace(entries=[entry]))
+
+    assert articles[0]["image"] == "https://example.com/thumb.png"
+    assert articles[0]["source"] == "Example Publisher"
+    assert articles[0]["published_at"] == "2026-11-28T10:00:00+00:00"
+
+
+def test_news_api_keeps_publisher_image_and_category(monkeypatch):
+    monkeypatch.setattr(application, "get_cached_value", lambda key, **kwargs: None)
+    monkeypatch.setattr(application, "set_cached_value", lambda key, value, **kwargs: True)
+    monkeypatch.setattr(application, "get_news_seen", lambda keys: {})
+    monkeypatch.setattr(application, "record_news_seen", lambda items: len(items))
+    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(
+        application,
+        "fetch_news",
+        lambda branch, limit: {
+            "articles": [
+                {
+                    "title": "A real dated story from a publisher",
+                    "link": "https://example.com/real-story",
+                    "description": "A genuine summary supplied by the feed.",
+                    "source": "Example Publisher",
+                    "image": "https://example.com/real-story.jpg",
+                    "category": branch,
+                    "published_at": "2026-11-28T10:00:00+00:00",
+                }
+            ],
+            "throttled": False,
+            "source_status": {"google": "ok"},
+        },
+    )
+    monkeypatch.setattr(
+        application,
+        "summarize_news_batch",
+        lambda items, branch="": [
+            {"tldr": "Brief", "bullets": [], "why": "", "tags": [], "mode": "heuristic"}
+            for _ in items
+        ],
+    )
+
+    payload = application.load_news("Computer Science", 3)
+    article = payload["articles"][0]
+
+    assert article["image"] == "https://example.com/real-story.jpg"
+    assert article["category"] == "Computer Science"
+    assert article["source"] == "Example Publisher"
+
+
+def test_threads_watch_uses_official_profile_posts(monkeypatch):
+    import social_fetcher
+
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "data": [
+                    {
+                        "id": "thread-1",
+                        "text": "A real campus update from Threads.",
+                        "timestamp": "2026-11-28T09:00:00+00:00",
+                        "permalink": "https://www.threads.com/@mitwpu/post/thread-1",
+                    }
+                ]
+            }
+
+    def fake_get(url, params, timeout):
+        calls.append((url, params))
+        return Response()
+
+    monkeypatch.setattr(application.Config, "THREADS_ACCESS_TOKEN", "dummy-token")
+    monkeypatch.setattr(application.Config, "THREADS_API_HOST", "graph.threads.net")
+    monkeypatch.setattr(application.Config, "THREADS_GRAPH_VERSION", "v1.0")
+    monkeypatch.setattr(application.Config, "THREADS_DISCOVERY_USERNAMES", ("mitwpu",))
+    monkeypatch.setattr(application.Config, "THREADS_WATCH_LIMIT", 2)
+    monkeypatch.setattr(social_fetcher.SESSION, "get", fake_get)
+
+    updates = social_fetcher.fetch_threads_watch_updates(limit=2)
+
+    assert len(updates) == 1
+    assert calls[0][0] == "https://graph.threads.net/v1.0/profile_posts"
+    assert calls[0][1]["username"] == "mitwpu"
+    assert "text,timestamp,permalink" in calls[0][1]["fields"]
+    assert "access_token" in calls[0][1]
+    assert updates[0]["watch"] is True
+    assert updates[0]["origin"] == "threads"
+    assert updates[0]["tags"] == ["social", "threads"]
+    assert "Threads" in updates[0]["source"]
+
+
+def test_seed_news_fallback_is_undated():
+    import seed_data
+
+    items = seed_data.get_news_fallback(3)
+
+    assert len(items) == 3
+    assert all(item["fallback"] for item in items)
+    assert all(item["published_at"] == "" for item in items)
+
+
+def test_publication_feed_health_is_reported(monkeypatch):
+    import news_fetcher
+
+    article = {
+        "title": "Publisher story",
+        "link": "https://example.com/publisher-story",
+        "source": "Example Publisher",
+        "description": "A genuine publisher summary.",
+        "image": "https://example.com/publisher-story.jpg",
+    }
+    monkeypatch.setattr(
+        news_fetcher,
+        "PUBLICATION_FEEDS",
+        [("Example Publisher", "https://example.com/feed")],
+    )
+    monkeypatch.setattr(
+        news_fetcher,
+        "_fetch_rss_status",
+        lambda url, source_hint="": ([article], "ok"),
+    )
+
+    statuses: dict[str, str] = {}
+    articles = news_fetcher.fetch_publication_feeds(per_feed=1, statuses=statuses)
+
+    assert statuses == {"Example Publisher": "ok"}
+    assert articles == [article]

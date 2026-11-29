@@ -30,7 +30,7 @@ Student_Ecosystem/
   templates/index.html
   static/js/{core,views,tools,app}.js
   static/css/app.css
-  tests/test_app.py      # 40 passing regression tests
+  tests/test_app.py      # 49 passing regression tests
   requirements.txt
   pyproject.toml
   vercel.json
@@ -42,9 +42,9 @@ Student_Ecosystem/
 
 ## 4. Files modified so far
 
-Latest code commit at the time of this report: `882c4e3` — `Add official watched Instagram post alerts`.
+Baseline for this handoff: `78f8649` — contributor UI/feature updates merged into `main`. The current Grid/List, news provenance and optional Threads work is described in item 25 onward below.
 
-Files changed in that commit:
+Files changed in the earlier Instagram commit:
 
 - `.env.example`
 - `README.md`
@@ -58,6 +58,8 @@ Files changed in that commit:
 - `templates/index.html`
 - `tests/test_app.py`
 - `vercel.json`
+
+Files changed in the current session: `.env.example`, `README.md`, `app.py`, `config.py`, `database.py`, `news_fetcher.py`, `seed_data.py`, `social_fetcher.py`, `static/css/app.css`, `static/js/app.js`, `static/js/core.js`, `static/js/tools.js`, `static/js/views.js`, `templates/index.html`, `tests/test_app.py`, `AI_HANDOFF.md`.
 
 Previous UI privacy commit: `5d9a09d` — `Hide AI provider and feed source details from UI`. Previous code commit: `3cfffcc` — `Fix AI prompt formatting and improve news feed reliability`.
 
@@ -98,6 +100,15 @@ Earlier commits already on `main`:
 22. Added new-post items to `/api/notifications` and included `social_alerts` in `get_stats()`, so the bell dot reacts to new posts.
 23. Added a neutral "Latest post" card to the MIT-WPU Updates screen, populated from real watched posts only.
 24. Added a daily Vercel Cron entry for `/api/social/poll` and documented the required Meta app permissions/Advanced Access. Stories are intentionally not supported.
+25. Added accessible, persistent Grid/List controls to News and Hackathons & Events. Both feeds render the same data with compact list cards and no reload.
+26. Added skeleton, empty and retryable error states that keep the selected layout while a feed is loading or unavailable.
+27. Added publisher-supplied news images to RSS parsing and the `/api/news` payload; images are HTTP(S)-only, tolerate failures and are never invented.
+28. Made curated reading-list items explicitly undated in the seed data and UI instead of giving them synthetic publication times.
+29. Surfaced publication-feed health in `source_status` and improved India/Maharashtra/Mumbai relevance scoring; the article contract remains backward compatible.
+30. Replaced vague event verification copy with honest "listed" wording and removed claims of exact dates/prizes when the source did not publish them.
+31. Added optional official Threads support: connected-account posts via `/v1.0/<user-id>/threads` and authorised public profiles via `/v1.0/profile_posts`. It is additive and never runs without configured credentials.
+32. Added genuine platform attribution and original links to the latest-post card and social alerts; `social_posts` gained a `source` column with a safe SQLite migration.
+33. Bumped static asset URLs to `?v=9` and expanded the regression suite to cover view controls, news image/date handling, publication status and Threads normalization.
 
 ## 6. Bugs identified
 
@@ -108,10 +119,12 @@ Earlier commits already on `main`:
 - **Security issue:** an uncommitted `.env.example` contained a secret-looking AI key. It was replaced with an empty placeholder and was not committed. If a key was ever committed in Git history (`f9f79c3`, and later remote commit `88f5da8`), it must be rotated.
 - **UI disclosure issue:** the Settings screen linked directly to raw `/api/bootstrap` and `/api/health` payloads, and multiple views rendered provider/model/feed-source details such as Gemini model names, "Live RSS briefing", source names and sender addresses.
 - **Instagram limitation:** a public profile URL is not an API connection. New-post/story notifications for `@mitwpuofficial` require authorized Meta Business Discovery; stories of accounts you do not manage are not exposed by that API.
+- **Threads limitation:** standard Threads access only covers Meta-owned accounts; discovering arbitrary public profiles requires `threads_profile_discovery` plus Advanced Access and at least 100 followers on the target profile.
+- **Provenance issue:** earlier UI copy overstated curated opportunity metadata and earlier fallback news carried synthetic dates. These are now labelled honestly.
 
 ## 7. Bugs fixed
 
-All three prompt-formatting crashes are fixed and covered by tests that assert JSON braces remain intact. HTTP 429 is now handled with a single bounded retry, throttling metadata, cached-feed fallback and an honest API `notice`. No articles, dates or sources are fabricated. The UI no longer exposes API payload links, provider/model names, feed-source labels, sender addresses or original-source links. Official watched Instagram posts now produce neutral in-app alerts and a latest-post card without scraping or fabricating data.
+All three prompt-formatting crashes are fixed and covered by tests that assert JSON braces remain intact. HTTP 429 is now handled with a single bounded retry, throttling metadata, cached-feed fallback and an honest API `notice`. No articles, dates or sources are fabricated. The UI no longer exposes API payload links, provider/model names, sender addresses or internal feed labels; genuine publisher and platform attribution is intentional. Curated reading-list items are undated, and event copy only claims what source platforms published. Official watched Instagram posts and optional Threads posts now produce in-app alerts and a latest-post card without scraping or fabricating data.
 
 ## 8. Tests performed
 
@@ -138,13 +151,17 @@ Automated checks covered:
 - UI regression scan for provider/model/source disclosure strings and raw API payload links.
 - Instagram Business Discovery request shape, watch markers and exclusion of stories.
 - Protected social poll authorization, baseline seeding, new-post alert creation, notification rendering and mark-as-read flow.
+- Grid/List control markup, state names and list-mode CSS presence.
+- RSS image extraction from media thumbnails and inline images, ISO date parsing and publisher attribution.
+- Honest undated curated fallback items and publication-feed status reporting.
+- Official Threads `profile_posts` request shape and normalized post fields.
 - `vercel.json` JSON validation and daily cron configuration.
 - Secret-pattern scan of tracked text files.
 
 ## 9. Test results
 
 - `python -m py_compile`: passed.
-- `python -m pytest`: **40 passed** in about 8 seconds.
+- `python -m pytest`: **49 passed** in about a minute.
 - `git diff --check`: passed (only a harmless LF→CRLF normalization warning for `.env.example`).
 - Secret scan: no hardcoded key values in the working tree; only the placeholder in `README.md` and empty environment entries in `.env.example`.
 
@@ -155,6 +172,8 @@ Automated checks covered:
 - Live Google News throttling behavior under real deployment traffic.
 - Gmail OAuth end-to-end with real Google credentials.
 - LinkedIn/Instagram live posts with real authorized tokens.
+- Live Threads posts with a connected account token and, for profile discovery, approved Advanced Access.
+- Live publisher images from each configured RSS feed; extraction is tested with representative metadata only.
 - Live Meta App Review approval and a real Facebook Login token for Business Discovery.
 - Live Vercel Cron invocation with `CRON_SECRET` and production log verification.
 
@@ -162,13 +181,13 @@ Automated checks covered:
 
 `main`, tracking `origin/main`.
 
-## 12. Latest commit hash
+## 12. Baseline commit hash
 
-`882c4e3` — official watched Instagram post alerts. A checkpoint commit containing this report follows.
+`78f8649` — contributor UI/feature updates merged into `main`. Check `git log -1 --oneline` for the final implementation commit that follows this handoff.
 
 ## 13. Working tree state
 
-Clean at the time of writing, immediately after the code commit and before updating `AI_HANDOFF.md`.
+Verify with `git status --short` after the implementation commit; the intended result is a clean tree on `main`.
 
 ## 14. Remaining tasks
 
@@ -176,7 +195,8 @@ Clean at the time of writing, immediately after the code commit and before updat
 2. Deploy to Vercel and check that `/static/js/core.js` and `/static/css/app.css` return real assets.
 3. Configure production environment variables using names only listed below.
 4. Configure a Meta app with Instagram API with Facebook Login, Advanced Access, and the Vercel variables `INSTAGRAM_API_HOST`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID` and `CRON_SECRET` to enable live watched-post alerts.
-5. Consider adding authentication before exposing mutating APIs in a public multi-user deployment.
+5. If Threads is wanted, create a Threads app, obtain `threads_basic`, set `THREADS_ACCESS_TOKEN` and `THREADS_USER_ID`, and add `threads_profile_discovery` plus Advanced Access before setting any discovery usernames.
+6. Consider adding authentication before exposing mutating APIs in a public multi-user deployment.
 
 ## 15. Known problems
 
@@ -186,6 +206,7 @@ Clean at the time of writing, immediately after the code commit and before updat
 - The old AI key in Git history remains compromised until rotated.
 - Watched-post state lives in the same ephemeral SQLite database on Vercel; a redeploy or new instance can reset seen-post history.
 - Instagram does not expose other accounts' stories through Business Discovery; only published posts are supported.
+- Threads profile discovery is gated by Advanced Access and a 1,000-request/24-hour user limit; leave discovery usernames empty until access is approved.
 
 ## 16. Deployment status
 
@@ -197,14 +218,14 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - `routes` sends `/static/(.*)` to the static build and all other paths to `app.py`.
 - `config.py` falls back to writable `/tmp` paths for SQLite and the Gmail token when the local `instance/` directory is read-only.
 - Set a stable session secret in the deployment environment; otherwise Gmail OAuth remains disabled.
-- Static asset URLs include a cache-busting `?v=7` query in `templates/index.html`; bump this whenever bundled JS/CSS changes.
-- The latest-post card shows a neutral placeholder in MIT-WPU Updates until a watched post has been recorded.
+- Static asset URLs include a cache-busting `?v=9` query in `templates/index.html`; bump this whenever bundled JS/CSS changes.
+- The latest-post card shows a neutral placeholder in MIT-WPU Updates until a watched Instagram or Threads post has been recorded.
 - `crons` schedules `GET /api/social/poll` once daily at `0 6 * * *`; Hobby plans reject more frequent expressions.
 - `CRON_SECRET` must be set as a Vercel environment variable before the cron can call the protected poll route; redeploy after changing it.
 
 ## 18. Environment variable names only (never values)
 
-`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_REDIRECT_URI`, `GMAIL_TOKEN_FILE`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`.
+`AI_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, `AI_TIMEOUT_SECONDS`, `AI_MAX_INPUT_CHARS`, `SECRET_KEY`, `FLASK_DEBUG`, `PORT`, `CRON_SECRET`, `DATABASE_PATH`, `NEWS_CACHE_MINUTES`, `NEWS_STALE_MAX_MINUTES`, `NEWS_FETCH_ATTEMPTS`, `NEWS_RETRY_BASE_SECONDS`, `NEWS_RETRY_MAX_SECONDS`, `REQUEST_TIMEOUT`, `COLLEGE_CACHE_MINUTES`, `BRIEFING_CACHE_MINUTES`, `AI_CACHE_MINUTES`, `CORS_ORIGINS`, `COLLEGE_WEBSITE_URL`, `COLLEGE_NAME`, `COLLEGE_SHORT_NAME`, `COLLEGE_CITY`, `GOOGLE_CLIENT_SECRETS_FILE`, `GOOGLE_REDIRECT_URI`, `GMAIL_TOKEN_FILE`, `SOCIAL_LINKS_JSON`, `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_API_VERSION`, `LINKEDIN_AUTHOR_URNS`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_API_HOST`, `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_DISCOVERY_USERNAMES`, `INSTAGRAM_WATCH_LIMIT`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `THREADS_API_HOST`, `THREADS_GRAPH_VERSION`, `THREADS_DISCOVERY_USERNAMES`, `THREADS_WATCH_LIMIT`.
 
 ## 19. Exact next steps to continue
 
@@ -212,9 +233,10 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 2. Run `python -m pytest` to confirm the baseline.
 3. Push the checkpoint commit if it is not already on `origin/main` (`git push origin main`, never force).
 4. Ask the user to rotate the historical AI key.
-5. Set the Vercel Meta/Instagram variables and `CRON_SECRET`, then deploy normally so the daily cron is registered.
-6. If Vercel access is available, check runtime logs plus `/api/health`, `/api/news`, `/api/summarize`, `/api/briefing` and an authorized `/api/social/poll`.
-7. If production logs still show an error, capture the exact route and message, reproduce with a mocked test, fix the root cause and add a regression test.
+5. Set the Vercel Meta/Instagram variables and `CRON_SECRET`, then deploy normally so the daily cron is registered. Add the Threads variables only if official access is approved.
+6. If Vercel access is available, check runtime logs plus `/api/health`, `/api/news`, `/api/summarize`, `/api/briefing`, `/api/events` and an authorized `/api/social/poll`.
+7. Exercise both Grid and List controls in the browser and verify the choice survives a reload.
+8. If production logs still show an error, capture the exact route and message, reproduce with a mocked test, fix the root cause and add a regression test.
 
 ## 20. Potential risks another AI should avoid
 
@@ -224,7 +246,7 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - Do not commit `.env`, `credentials.json`, token files or any real key value.
 - Do not force-push, rewrite shared history or delete branches.
 - Do not redesign the frontend or remove existing features to make backend errors disappear.
-- Do not reintroduce provider/model labels, raw API payload links, source names, sender addresses or original-source links into the UI.
-- Do not scrape Instagram profiles/private endpoints or claim story notifications; Business Discovery covers posts from public professional accounts only.
+- Do not reintroduce provider/model labels, raw API payload links, sender addresses or internal feed labels into the UI. Genuine publisher/platform attribution and original article/post links are intentional.
+- Do not scrape Instagram or Threads profiles/private endpoints, or claim story notifications; Business Discovery covers posts from public professional accounts only.
 - Do not expose `CRON_SECRET` in the frontend, logs, commits or responses.
 - Do not claim Vercel deployment was verified unless an actual deployment/log check was performed.

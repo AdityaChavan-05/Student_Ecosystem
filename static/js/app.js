@@ -6,6 +6,7 @@
 
 async function boot() {
   initTheme();
+  initViewModes();
   updateClockUI();
   initGlobalShortcuts();
   bindInterface();

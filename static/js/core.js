@@ -78,8 +78,10 @@ const state = {
     oppDeadline: "",
     oppQuery: "",
     oppSaved: false,
+    oppViewMode: "grid",
     newsQuery: "",
     newsTopic: "All",
+    newsViewMode: "grid",
     vaultQuery: "",
     vaultType: "All",
     vaultScope: "All",
@@ -232,6 +234,64 @@ function debounce(fn, wait = 220) {
 
 function nid(prefix = "item") {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+/* --------------------------------------------------------------------------
+   Grid / list layout preference
+   -------------------------------------------------------------------------- */
+
+const VIEW_MODE_STORAGE_KEY = "se-view-modes";
+const VIEW_MODE_FILTERS = { news: "newsViewMode", opportunities: "oppViewMode" };
+
+function initViewModes() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(VIEW_MODE_STORAGE_KEY) || "{}") || {};
+  } catch {
+    saved = {};
+  }
+  for (const [view, filterKey] of Object.entries(VIEW_MODE_FILTERS)) {
+    state.filters[filterKey] = saved[view] === "list" ? "list" : "grid";
+  }
+  for (const view of Object.keys(VIEW_MODE_FILTERS)) syncViewModeButtons(view);
+}
+
+function currentViewMode(view) {
+  const key = VIEW_MODE_FILTERS[view];
+  return key && state.filters[key] === "list" ? "list" : "grid";
+}
+
+function syncViewModeButtons(view) {
+  const mode = currentViewMode(view);
+  for (const button of $$(`[data-action="set-view-mode"][data-view="${view}"]`)) {
+    const active = button.dataset.mode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
+function setViewMode(view, mode) {
+  const filterKey = VIEW_MODE_FILTERS[view];
+  if (!filterKey || !["grid", "list"].includes(mode)) return;
+  state.filters[filterKey] = mode;
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEW_MODE_STORAGE_KEY) || "{}") || {};
+    saved[view] = mode;
+    localStorage.setItem(VIEW_MODE_STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // Private browsing can block storage; the in-memory choice still works.
+  }
+  syncViewModeButtons(view);
+  if (view === "news") renderNews();
+  else if (view === "opportunities") renderOpportunities();
+}
+
+function applyViewMode(container, view) {
+  if (!container) return;
+  const mode = currentViewMode(view);
+  container.classList.toggle("is-list", mode === "list");
+  container.classList.toggle("is-grid", mode !== "list");
+  syncViewModeButtons(view);
 }
 
 /* --------------------------------------------------------------------------

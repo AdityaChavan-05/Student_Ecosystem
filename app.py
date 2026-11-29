@@ -107,9 +107,11 @@ from news_fetcher import BRANCH_FILTERS, canonical_news_key, fetch_news
 from seed_data import seed_opportunities
 from social_fetcher import (
     fetch_instagram_watch_updates,
+    fetch_threads_watch_updates,
     get_social_updates,
     instagram_watch_configured,
     social_status,
+    threads_watch_configured,
 )
 
 
@@ -703,6 +705,10 @@ def _news_payload(
     articles = _filter_news_by_query(
         list(cached.get("articles") or []), query
     )[:limit]
+    branch_name = cached.get("branch") or "Computer Science"
+    for article in articles:
+        article.setdefault("image", "")
+        article.setdefault("category", branch_name)
     if cached.get("as_of_date"):
         _record_visible_news(articles)
     payload = {
@@ -816,6 +822,8 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
                     "title": article.get("title", ""),
                     "link": article.get("link", ""),
                     "source": article.get("source", "Engineering publisher"),
+                    "image": article.get("image", ""),
+                    "category": article.get("category") or branch,
                     "description": article.get("description", ""),
                     "summary": summary.get("tldr", ""),
                     "tldr": summary.get("tldr", ""),
@@ -1674,7 +1682,9 @@ def poll_social_watch():
     if not cron_request_authorized():
         return json_error("Unauthorized.", 401)
 
-    if not instagram_watch_configured():
+    instagram_enabled = instagram_watch_configured()
+    threads_enabled = threads_watch_configured()
+    if not instagram_enabled and not threads_enabled:
         return jsonify(
             {
                 "status": "skipped",
@@ -1686,13 +1696,25 @@ def poll_social_watch():
             }
         )
 
+    posts: list[dict] = []
     try:
-        posts = fetch_instagram_watch_updates(Config.INSTAGRAM_WATCH_LIMIT)
+        if instagram_enabled:
+            posts.extend(fetch_instagram_watch_updates(Config.INSTAGRAM_WATCH_LIMIT))
+        if threads_enabled:
+            posts.extend(fetch_threads_watch_updates(Config.THREADS_WATCH_LIMIT))
     except Exception:
         logger.exception("Watched social poll failed.")
         return json_error("Watched social feed is temporarily unavailable.", 503)
 
-    new_alerts = record_social_posts(posts, seed_baseline=True)
+    seen: set[str] = set()
+    unique_posts = []
+    for post in posts:
+        key = post.get("id") or post.get("link")
+        if key and key not in seen:
+            seen.add(key)
+            unique_posts.append(post)
+
+    new_alerts = record_social_posts(unique_posts, seed_baseline=True)
     # Refresh the cached campus/social payloads so the latest post is visible
     # on the next request instead of waiting for the normal cache expiry.
     invalidate_cache_prefix("social:")
@@ -1701,7 +1723,7 @@ def poll_social_watch():
     return jsonify(
         {
             "status": "ok",
-            "checked": len(posts),
+            "checked": len(unique_posts),
             "new_alerts": new_alerts,
             "latest": get_latest_social_post(),
             "stats": get_stats(),
@@ -2137,13 +2159,14 @@ def notifications():
     except Exception:
         app.logger.exception("Unable to load Gmail notifications")
 
-    # Include new posts detected by the watched-account poll. No provider or
-    # source name is rendered here; these are simply campus post notifications.
+    # Include new posts detected by the watched-account poll. The platform is
+    # genuine metadata from the official API, never a guessed source.
     for alert in list_social_alerts(limit=5):
+        platform = alert.get("source") or "campus account"
         items.append({
             "type": "social",
             "title": alert.get("title") or "New campus post",
-            "subtitle": "New campus post · tap to view in MIT-WPU Updates",
+            "subtitle": f"New post on {platform} · tap to view in MIT-WPU Updates",
             "priority": "normal",
             "item_key": alert.get("item_key"),
             "link": alert.get("link"),

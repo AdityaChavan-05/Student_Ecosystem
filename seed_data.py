@@ -427,7 +427,6 @@ NEWS_FALLBACK = [
 
 
 def get_news_fallback(limit: int = 9) -> list[dict]:
-    now = datetime.now(timezone.utc)
     items = []
     for index, raw in enumerate(NEWS_FALLBACK[: max(1, limit)]):
         items.append(
@@ -438,9 +437,9 @@ def get_news_fallback(limit: int = 9) -> list[dict]:
                 "source": raw["source"],
                 "description": raw["description"],
                 "content": raw["description"],
-                "published_at": (now - timedelta(hours=index * 5)).isoformat(
-                    timespec="seconds"
-                ),
+                # Curated reading-list items are evergreen. Never give them a
+                # synthetic publication date that could look like real news.
+                "published_at": "",
                 "tags": raw["tags"],
                 "fallback": True,
             }

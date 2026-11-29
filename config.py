@@ -219,6 +219,19 @@ class Config:
     )
     INSTAGRAM_WATCH_LIMIT = max(1, _env_int("INSTAGRAM_WATCH_LIMIT", 5))
 
+    # Threads API — optional and additive to Instagram. Profile discovery of
+    # arbitrary accounts requires Advanced Access in the Threads app.
+    THREADS_ACCESS_TOKEN = os.getenv("THREADS_ACCESS_TOKEN", "").strip()
+    THREADS_USER_ID = os.getenv("THREADS_USER_ID", "").strip()
+    THREADS_API_HOST = os.getenv("THREADS_API_HOST", "graph.threads.net").strip()
+    THREADS_GRAPH_VERSION = os.getenv("THREADS_GRAPH_VERSION", "v1.0").strip()
+    THREADS_DISCOVERY_USERNAMES = tuple(
+        item.strip().lstrip("@")
+        for item in os.getenv("THREADS_DISCOVERY_USERNAMES", "").split(",")
+        if item.strip()
+    )
+    THREADS_WATCH_LIMIT = max(1, _env_int("THREADS_WATCH_LIMIT", 5))
+
     # CORS ----------------------------------------------------------------
     # Same-origin is the default; the SPA does not need wildcard CORS. Add
     # explicit origins only when a separate frontend is deployed.

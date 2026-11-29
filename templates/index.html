@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=8">
+  <link rel="stylesheet" href="/static/css/app.css?v=9">
   <script>
     try {
       var savedTheme = localStorage.getItem("se-theme");
@@ -59,6 +59,8 @@
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9l-6-6Z"/><path d="M13 3v6h6"/><path d="M8 14h8M8 17h5"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
@@ -282,9 +284,13 @@
             <div>
               <span class="eyebrow">OPPORTUNITY RADAR</span>
               <h2>Hackathons, events &amp; things worth doing.</h2>
-              <p>Verified hackathons, workshops and conferences from Devfolio, Devpost, MLH, Luma and MIT-WPU — with official posters, exact dates and direct links.</p>
+              <p>Hackathons, workshops and conferences from Devfolio, Devpost, MLH, Luma and MIT-WPU — with publisher posters, dates when published, and direct links.</p>
             </div>
             <div class="view-head-actions">
+              <div class="view-toggle" role="group" aria-label="Opportunities layout">
+                <button class="view-toggle-btn active" type="button" aria-label="Grid view" aria-pressed="true" data-action="set-view-mode" data-view="opportunities" data-mode="grid"><svg class="icon"><use href="#i-grid"/></svg><span>Grid</span></button>
+                <button class="view-toggle-btn" type="button" aria-label="List view" aria-pressed="false" data-action="set-view-mode" data-view="opportunities" data-mode="list"><svg class="icon"><use href="#i-list"/></svg><span>List</span></button>
+              </div>
               <button class="btn btn-secondary" id="opp-refresh" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
             </div>
           </div>
@@ -335,6 +341,10 @@
                 <span>Branch</span>
                 <select id="news-branch" aria-label="Select engineering branch"></select>
               </label>
+              <div class="view-toggle" role="group" aria-label="News layout">
+                <button class="view-toggle-btn active" type="button" aria-label="Grid view" aria-pressed="true" data-action="set-view-mode" data-view="news" data-mode="grid"><svg class="icon"><use href="#i-grid"/></svg><span>Grid</span></button>
+                <button class="view-toggle-btn" type="button" aria-label="List view" aria-pressed="false" data-action="set-view-mode" data-view="news" data-mode="list"><svg class="icon"><use href="#i-list"/></svg><span>List</span></button>
+              </div>
               <button class="btn btn-secondary" id="news-refresh" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
             </div>
           </div>
@@ -603,9 +613,9 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
-  <script src="/static/js/core.js?v=8" defer></script>
-  <script src="/static/js/views.js?v=8" defer></script>
-  <script src="/static/js/tools.js?v=8" defer></script>
-  <script src="/static/js/app.js?v=8" defer></script>
+  <script src="/static/js/core.js?v=9" defer></script>
+  <script src="/static/js/views.js?v=9" defer></script>
+  <script src="/static/js/tools.js?v=9" defer></script>
+  <script src="/static/js/app.js?v=9" defer></script>
 </body>
 </html>

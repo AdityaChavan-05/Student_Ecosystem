@@ -222,6 +222,7 @@ CREATE TABLE IF NOT EXISTS social_posts (
     item_key      TEXT PRIMARY KEY,
     title         TEXT NOT NULL DEFAULT '',
     link          TEXT NOT NULL DEFAULT '',
+    source        TEXT NOT NULL DEFAULT '',
     published_at  TEXT NOT NULL DEFAULT '',
     first_seen_at TEXT NOT NULL,
     read_at       TEXT NOT NULL DEFAULT ''
@@ -274,6 +275,18 @@ def _migrate_opportunities(connection) -> None:
     )
 
 
+def _migrate_social_posts(connection) -> None:
+    """Add the platform attribution column to older local databases."""
+    existing = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(social_posts)").fetchall()
+    }
+    if "source" not in existing:
+        connection.execute(
+            "ALTER TABLE social_posts ADD COLUMN source TEXT NOT NULL DEFAULT ''"
+        )
+
+
 def init_db() -> None:
     """Create tables and seed first-run content (idempotent)."""
     global _INITIALISED
@@ -283,6 +296,7 @@ def init_db() -> None:
         with get_connection() as connection:
             connection.executescript(SCHEMA)
             _migrate_opportunities(connection)
+            _migrate_social_posts(connection)
         _INITIALISED = True
 
     # Imported lazily to avoid a circular import at module load time.
@@ -709,14 +723,15 @@ def record_social_posts(items, *, seed_baseline: bool = False) -> int:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO social_posts (
-                    item_key, title, link, published_at, first_seen_at, read_at
+                    item_key, title, link, source, published_at, first_seen_at, read_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     key,
                     str(item.get("title") or "")[:500],
                     str(item.get("link") or ""),
+                    str(item.get("source") or "")[:120],
                     str(item.get("published_at") or ""),
                     now,
                     now if baseline else "",
@@ -734,7 +749,7 @@ def list_social_alerts(limit: int = 10) -> list[dict]:
     with get_connection() as connection:
         rows = connection.execute(
             """
-            SELECT item_key, title, link, published_at, first_seen_at
+            SELECT item_key, title, link, source, published_at, first_seen_at
             FROM social_posts
             WHERE read_at = ''
             ORDER BY first_seen_at DESC
@@ -750,7 +765,7 @@ def get_latest_social_post() -> dict | None:
     with get_connection() as connection:
         row = connection.execute(
             """
-            SELECT item_key, title, link, published_at, first_seen_at
+            SELECT item_key, title, link, source, published_at, first_seen_at
             FROM social_posts
             ORDER BY published_at DESC, first_seen_at DESC
             LIMIT 1

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
-from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
 
 import feedparser
 import requests
@@ -86,6 +86,8 @@ STUDENT_SIGNALS = (
     "career",
     "job",
     "india",
+    "maharashtra",
+    "mumbai",
     "pune",
     "iit",
     "nit",
@@ -264,16 +266,90 @@ def strip_source_suffix(title: str, source: str) -> str:
 
 
 def parse_date(date_string: str) -> str | None:
-    """Convert RSS publication dates into UTC ISO strings."""
+    """Convert RSS publication dates (RFC 822 or ISO 8601) into UTC ISO strings."""
     if not date_string:
         return None
-    try:
-        published = parsedate_to_datetime(date_string)
-        if published.tzinfo is None:
-            published = published.replace(tzinfo=timezone.utc)
-        return published.astimezone(timezone.utc).isoformat(timespec="seconds")
-    except (TypeError, ValueError, OverflowError, IndexError):
-        return None
+    candidates = [str(date_string).strip()]
+    if candidates[0].endswith("Z"):
+        candidates.append(candidates[0][:-1] + "+00:00")
+    for value in candidates:
+        try:
+            published = datetime.fromisoformat(value)
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+            return published.astimezone(timezone.utc).isoformat(timespec="seconds")
+        except (TypeError, ValueError):
+            pass
+        try:
+            published = parsedate_to_datetime(value)
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+            return published.astimezone(timezone.utc).isoformat(timespec="seconds")
+        except (TypeError, ValueError, OverflowError, IndexError):
+            pass
+    return None
+
+
+def safe_image_url(value: str, base: str = "") -> str:
+    """Return a genuine HTTP(S) image URL, or an empty string."""
+    if not value:
+        return ""
+    candidate = unescape(str(value)).strip()
+    if candidate.startswith("//"):
+        candidate = f"https:{candidate}"
+    if not urlparse(candidate).scheme and base:
+        candidate = urljoin(base, candidate)
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if any(term in candidate.lower() for term in ("pixel", "tracking", "1x1")):
+        return ""
+    return candidate
+
+
+def entry_image(entry: dict, description: str = "", link: str = "") -> str:
+    """Extract the first publisher-supplied image from an RSS entry."""
+    candidates: list[str] = []
+    for field in ("media_thumbnail", "media_content", "enclosure"):
+        value = entry.get(field) or []
+        if isinstance(value, dict):
+            value = [value]
+        for item in value if isinstance(value, list) else []:
+            if not isinstance(item, dict):
+                continue
+            media_type = str(item.get("type") or item.get("mime") or "").lower()
+            if media_type and not media_type.startswith("image/"):
+                continue
+            candidates.append(str(item.get("url") or item.get("href") or ""))
+    for item in entry.get("links") or []:
+        if not isinstance(item, dict):
+            continue
+        relation = str(item.get("rel") or "").lower()
+        media_type = str(item.get("type") or "").lower()
+        if relation in {"image-preview", "enclosure"} or media_type.startswith("image/"):
+            candidates.append(str(item.get("href") or ""))
+    content = entry.get("content") or []
+    if isinstance(content, dict):
+        content = [content]
+    content_html = " ".join(
+        str(block.get("value") or "")
+        for block in content
+        if isinstance(block, dict)
+    )
+    for html in (description, content_html):
+        if not html:
+            continue
+        try:
+            soup = BeautifulSoup(html, "html.parser")
+        except Exception:
+            continue
+        for image in soup.find_all("img"):
+            candidates.append(str(image.get("src") or image.get("data-src") or ""))
+    for candidate in candidates:
+        url = safe_image_url(candidate, link)
+        if url:
+            return url
+    return ""
 
 
 TRACKING_PARAMS = {
@@ -360,7 +436,7 @@ def student_relevance(article: dict, branch: str = "") -> float:
     score = min(positives, 6) * 1.0
     if branch_hit:
         score += 2.0
-    if "india" in text or "pune" in text:
+    if any(term in text for term in ("india", "maharashtra", "mumbai", "pune")):
         score += 0.8
     if negatives and not positives and not branch_hit:
         return -1.0
@@ -427,6 +503,7 @@ def _entries_to_articles(feed, source_hint: str = "") -> list[dict]:
         description = re.split(r"\s+Read more\b", description, maxsplit=1)[0].strip()
         if len(description) < 40:
             description = clean_text(entry.get("title", ""))
+        image = entry_image(entry, description, link)
 
         articles.append(
             {
@@ -436,6 +513,7 @@ def _entries_to_articles(feed, source_hint: str = "") -> list[dict]:
                 "source": source or source_hint or "Engineering publisher",
                 "description": description[:4000],
                 "content": description[:4000],
+                "image": image,
                 "published_at": parse_date(
                     entry.get("published", "") or entry.get("updated", "")
                 ),
@@ -577,7 +655,9 @@ def _rank(article: dict, branch: str) -> float:
     return score
 
 
-def fetch_publication_feeds(per_feed: int = 12) -> list[dict]:
+def fetch_publication_feeds(
+    per_feed: int = 12, statuses: dict[str, str] | None = None
+) -> list[dict]:
     """Fetch curated publication feeds in parallel (best-effort, never raises)."""
     if not PUBLICATION_FEEDS:
         return []
@@ -585,13 +665,20 @@ def fetch_publication_feeds(per_feed: int = 12) -> list[dict]:
     workers = max(1, min(len(PUBLICATION_FEEDS), 4))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(fetch_rss, url, name): name for name, url in PUBLICATION_FEEDS
+            pool.submit(_fetch_rss_status, url, name): name
+            for name, url in PUBLICATION_FEEDS
         }
         for future in as_completed(futures):
+            name = futures[future]
             try:
-                collected.extend(future.result()[:per_feed])
+                articles, status = future.result()
+                if statuses is not None:
+                    statuses[name] = status
+                collected.extend(articles[:per_feed])
             except Exception:
-                logger.info("Publication feed unavailable: %s", futures[future])
+                if statuses is not None:
+                    statuses[name] = "error"
+                logger.info("Publication feed unavailable: %s", name)
     return collected
 
 
@@ -649,7 +736,12 @@ def fetch_news(branch: str = "Computer Science", limit: int = DEFAULT_LIMIT) -> 
 
     # Tier 4: curated publication feeds — these carry real summaries, so always
     # pull them; ranking below decides what reaches the top of the feed.
-    collected.extend(fetch_publication_feeds(per_feed=max(6, limit * 2)))
+    publication_status: dict[str, str] = {}
+    collected.extend(
+        fetch_publication_feeds(
+            per_feed=max(6, limit * 2), statuses=publication_status
+        )
+    )
 
     collected = _dedupe(collected)
 
@@ -678,6 +770,7 @@ def fetch_news(branch: str = "Computer Science", limit: int = DEFAULT_LIMIT) -> 
 
     for article in pool:
         article["branch"] = branch_name
+        article["category"] = branch_name
         article["fallback"] = False
         article["item_key"] = canonical_news_key(
             article.get("link", ""), article.get("title", "")
@@ -686,14 +779,18 @@ def fetch_news(branch: str = "Computer Science", limit: int = DEFAULT_LIMIT) -> 
             student_relevance(article, branch_name), 2
         )
 
+    source_status = {
+        "google": google_status,
+        "google_student": student_status,
+        "bing": bing_status,
+    }
+    for name, status in publication_status.items():
+        key = "publication_" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+        source_status[key] = status
     return {
         "articles": _with_fallback(pool[: max(limit, 3)], branch_name, limit),
-        "throttled": "throttled" in (google_status, student_status, bing_status),
-        "source_status": {
-            "google": google_status,
-            "google_student": student_status,
-            "bing": bing_status,
-        },
+        "throttled": "throttled" in source_status.values(),
+        "source_status": source_status,
         "branch": branch_name,
     }
 
@@ -711,5 +808,7 @@ def _with_fallback(articles: list[dict], branch: str, limit: int) -> list[dict]:
     fallback = get_news_fallback(limit)
     for item in fallback:
         item["branch"] = branch
+        item["category"] = branch
+        item.setdefault("image", "")
     merged = _dedupe([*articles, *fallback])
     return merged[:limit]

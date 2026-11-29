@@ -1098,6 +1098,12 @@ async function handleAction(action, data, button) {
     return;
   }
 
+  if (action === "refresh-opportunities") {
+    await loadOpportunitiesView(true);
+    toast("Opportunity radar refreshed.", { title: "Up to date" });
+    return;
+  }
+
   if (action === "filter-campus-category") {
     state.filters.campusCategory = data.value || "All";
     renderCampus();
@@ -1107,6 +1113,11 @@ async function handleAction(action, data, button) {
   if (action === "filter-news-topic") {
     state.filters.newsTopic = data.value || "All";
     renderNews();
+    return;
+  }
+
+  if (action === "set-view-mode") {
+    setViewMode(data.view, data.mode || "grid");
     return;
   }
 

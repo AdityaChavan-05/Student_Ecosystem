@@ -7,6 +7,8 @@ therefore uses only documented APIs:
   (``r_organization_social`` or the restricted ``r_member_social`` scope).
 - Instagram Graph API: a professional account the token owns/manages, or
   Business Discovery for other *professional* accounts when configured.
+- Threads API: a connected Threads account, plus optional public profile posts
+  when the app has Threads Advanced Access for discovery.
 
 Without credentials this module returns no posts and only exposes the profile
 shortcuts configured in ``SOCIAL_LINKS_JSON``. It never invents announcements,
@@ -137,14 +139,25 @@ def social_links() -> list[dict]:
     return links[:12]
 
 
+def threads_configured() -> bool:
+    """Return True only for a connected account on the official API host."""
+    return bool(
+        Config.THREADS_ACCESS_TOKEN
+        and Config.THREADS_USER_ID
+        and "graph.threads.net" in Config.THREADS_API_HOST.lower()
+    )
+
+
 def social_status() -> dict:
     return {
         "linkedin": bool(Config.LINKEDIN_ACCESS_TOKEN and Config.LINKEDIN_AUTHOR_URNS),
         "instagram": bool(Config.INSTAGRAM_ACCESS_TOKEN and Config.INSTAGRAM_USER_ID),
+        "threads": threads_configured(),
         "links": social_links(),
         "modes": {
             "linkedin": "Posts API (official)",
             "instagram": "Instagram Graph API (official)",
+            "threads": "Threads API (official)",
         },
     }
 
@@ -356,7 +369,9 @@ def fetch_instagram_watch_updates(limit: int | None = None) -> list[dict]:
             discovery = ((response.json() or {}).get("business_discovery") or {})
             media = discovery.get("media") or {}
             for item in media.get("data") or []:
-                update = _normalise_instagram_media(item, "Official campus account")
+                update = _normalise_instagram_media(
+                    item, f"Instagram · @{username}"
+                )
                 if not update:
                     continue
                 # Internal marker: only these posts create new-post alerts.
@@ -377,10 +392,137 @@ def fetch_instagram_watch_updates(limit: int | None = None) -> list[dict]:
     return unique[:count]
 
 
+def _threads_base() -> str:
+    host = Config.THREADS_API_HOST.strip().rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        host = f"https://{host}"
+    version = Config.THREADS_GRAPH_VERSION.strip("/")
+    return f"{host}/{version}"
+
+
+def _normalise_threads_post(item: dict, source: str) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    text = _clean_text(item.get("text"))
+    if not text:
+        return None
+    link = _safe_http_url(item.get("permalink"))
+    if not link:
+        return None
+    key = str(item.get("id") or link)
+    return {
+        "id": _stable_id("social_threads_", key),
+        "title": text[:220],
+        "description": text[:1200],
+        "tldr": text[:260],
+        "category": "Social",
+        "source": source,
+        "link": link,
+        "published_at": _iso_time(item.get("timestamp")),
+        "tags": ["social", "threads"],
+        "origin": "threads",
+        "curated": False,
+        "what_to_do": [],
+    }
+
+
+def threads_watch_configured() -> bool:
+    """Public Threads profiles need Advanced Access; never assume it exists."""
+    return bool(
+        Config.THREADS_ACCESS_TOKEN
+        and Config.THREADS_DISCOVERY_USERNAMES
+        and "graph.threads.net" in Config.THREADS_API_HOST.lower()
+    )
+
+
+def fetch_threads_watch_updates(limit: int | None = None) -> list[dict]:
+    """Read public Threads posts via the official profile-posts endpoint."""
+    if not threads_watch_configured():
+        return []
+
+    count = max(1, min(int(limit or Config.THREADS_WATCH_LIMIT), 20))
+    base = _threads_base()
+    results: list[dict] = []
+
+    for username in Config.THREADS_DISCOVERY_USERNAMES[:4]:
+        try:
+            response = SESSION.get(
+                f"{base}/profile_posts",
+                params={
+                    "username": username,
+                    "fields": "id,text,timestamp,permalink",
+                    "limit": count,
+                    "access_token": Config.THREADS_ACCESS_TOKEN,
+                },
+                timeout=Config.REQUEST_TIMEOUT,
+            )
+            response.raise_for_status()
+            for item in (response.json() or {}).get("data") or []:
+                update = _normalise_threads_post(
+                    item, f"Threads · @{username}"
+                )
+                if not update:
+                    continue
+                update["watch"] = True
+                update["watch_username"] = username
+                results.append(update)
+        except Exception:
+            logger.info("Official Threads profile request failed; no posts were invented.")
+
+    seen: set[str] = set()
+    unique = []
+    for item in results:
+        key = item.get("link") or item.get("id")
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(item)
+    unique.sort(key=lambda item: item.get("published_at") or "", reverse=True)
+    return unique[:count]
+
+
+def fetch_threads_updates(limit: int = 8) -> list[dict]:
+    """Read the connected account and any authorised watched Threads profiles."""
+    if not threads_configured():
+        return []
+
+    results: list[dict] = []
+    try:
+        response = SESSION.get(
+            f"{_threads_base()}/{Config.THREADS_USER_ID}/threads",
+            params={
+                "fields": "id,text,timestamp,permalink",
+                "limit": max(1, min(limit, 20)),
+                "access_token": Config.THREADS_ACCESS_TOKEN,
+            },
+            timeout=Config.REQUEST_TIMEOUT,
+        )
+        response.raise_for_status()
+        for item in (response.json() or {}).get("data") or []:
+            update = _normalise_threads_post(item, "Threads · connected account")
+            if update:
+                results.append(update)
+    except Exception:
+        logger.info("Threads request failed for the connected account.")
+
+    results.extend(fetch_threads_watch_updates(limit))
+    seen: set[str] = set()
+    unique = []
+    for item in results:
+        key = item.get("link") or item.get("id")
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(item)
+    return unique[:limit]
+
+
 def get_social_updates(limit: int = 8) -> dict:
     """Fetch configured official social posts with graceful degradation."""
     limit = max(1, min(int(limit or 8), 20))
-    updates = [*fetch_linkedin_updates(limit), *fetch_instagram_updates(limit)]
+    updates = [
+        *fetch_linkedin_updates(limit),
+        *fetch_instagram_updates(limit),
+        *fetch_threads_updates(limit),
+    ]
     updates.sort(key=lambda item: item.get("published_at") or "", reverse=True)
 
     return {
@@ -389,7 +531,7 @@ def get_social_updates(limit: int = 8) -> dict:
         "profiles": social_links(),
         "status": social_status(),
         "note": (
-            "Posts come only from officially authorised LinkedIn/Instagram APIs. "
-            "Personal profiles and unmanaged pages cannot be scraped."
+            "Posts come only from officially authorised LinkedIn, Instagram "
+            "and Threads APIs. Personal profiles and unmanaged pages cannot be scraped."
         ),
     }

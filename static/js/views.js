@@ -600,12 +600,16 @@ function renderLatestPost() {
   }
 
   const published = latest.published_at || latest.first_seen_at;
+  const link = safeUrl(latest.link);
+  const source = latest.source || "Configured account";
+  const title = esc(truncate(latest.title, 220));
   container.innerHTML = `
     <div class="latest-post-top">
       <span class="pill pill-mint">Latest post</span>
+      <span>${esc(source)}</span>
       <span>${published ? esc(timeAgo(published)) : "Recently added"}</span>
     </div>
-    <strong>${esc(truncate(latest.title, 220))}</strong>`;
+    ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer"><strong>${title}</strong></a>` : `<strong>${title}</strong>`}`;
 }
 
 function renderCampusCategories() {
@@ -649,6 +653,9 @@ function campusCard(item) {
   const tldr = item.tldr || truncate(item.description, 240) || "More details are available in the briefing.";
   const actions = (item.what_to_do || []).slice(0, 3);
   const published = item.published_at ? timeAgo(item.published_at) : "";
+  const sourceLabel = item.curated
+    ? "Campus guide"
+    : item.source || (item.origin === "instagram" ? "Instagram" : item.origin === "threads" ? "Threads" : "Campus update");
   return `
     <article class="feed-card" data-id="${esc(item.id)}">
       <div class="card-top">
@@ -667,7 +674,7 @@ function campusCard(item) {
         ${actions.length ? `<div class="ai-actions-label">What to do</div><ul class="ai-actions">${actions.map((action) => `<li>${esc(action)}</li>`).join("")}</ul>` : ""}
       </div>
       <div class="card-foot">
-        <span class="card-meta">${item.curated ? icon("book") : item.origin ? icon("users") : icon("campus")}<span>${esc(item.curated ? "Campus guide" : "Campus update")}${published ? ` · ${published}` : ""}</span></span>
+        <span class="card-meta">${item.curated ? icon("book") : item.origin ? icon("users") : icon("campus")}<span>${esc(sourceLabel)}${published ? ` · ${published}` : ""}</span></span>
         <span class="spacer"></span>
         <button class="icon-action" type="button" title="Add to tasks" aria-label="Add to tasks" data-action="task-from" data-kind="campus" data-id="${esc(item.id)}">${icon("plus")}</button>
       </div>
@@ -681,8 +688,24 @@ function campusCard(item) {
 async function loadOpportunitiesView(force = false) {
   if (!state.loaded.opportunities || force) {
     const grid = $("#opp-grid");
-    if (grid) grid.innerHTML = skeletonCards(6);
-    await fetchOpportunities(force);
+    if (grid) {
+      grid.innerHTML = skeletonCards(6);
+      applyViewMode(grid, "opportunities");
+    }
+    try {
+      await fetchOpportunities(force);
+    } catch (error) {
+      if (grid) {
+        grid.innerHTML = emptyState(
+          "alert",
+          "Events could not be loaded",
+          "The source platforms may be temporarily unavailable. Try again in a moment.",
+          `<button class="btn btn-secondary" type="button" data-action="refresh-opportunities">${icon("refresh")}Try again</button>`
+        );
+        applyViewMode(grid, "opportunities");
+      }
+      throw error;
+    }
     // Refresh saved flags from server.
     if (!state.loaded.saved) {
       try {
@@ -723,6 +746,7 @@ function renderOpportunities() {
   if (!grid) return;
   renderOpportunityStats();
   renderOpportunityTracks();
+  applyViewMode(grid, "opportunities");
 
   const filtered = filteredOpportunities();
   if (!filtered.length) {
@@ -751,7 +775,7 @@ function renderOpportunityStats() {
   const cards = [
     { value: all.length, label: "Events & listings", icon: "trophy", tone: "" },
     { value: closing, label: "Closing this week", icon: "clock", tone: "warm" },
-    { value: live, label: "Verified live now", icon: "check", tone: "mint" },
+    { value: live, label: "Live listings now", icon: "check", tone: "mint" },
     { value: saved, label: "Saved to your radar", icon: "bookmark", tone: "gold" },
   ];
   container.innerHTML = cards
@@ -804,7 +828,7 @@ function opportunityCard(item) {
       <div class="opp-top">
         <span class="pill opp-track">${esc(item.track)}</span>
         <span class="pill ${item.mode === "Online" ? "pill-mint" : item.mode === "Hybrid" ? "pill-warm" : "pill-soft"}">${esc(item.mode)}</span>
-        ${item.verified ? `<span class="pill pill-verified">${icon("check")}Verified</span>` : ""}
+        ${item.verified ? `<span class="pill pill-verified" title="Found on the source platform">${icon("check")}Listed</span>` : ""}
         <span class="spacer"></span>
         <button class="icon-action ${saved ? "active" : ""}" type="button" aria-label="${saved ? "Remove bookmark" : "Save opportunity"}" data-action="toggle-save" data-kind="opportunity" data-id="${esc(item.id)}">${icon("bookmark")}</button>
       </div>
@@ -843,13 +867,29 @@ function opportunityCard(item) {
 async function loadNewsView(force = false) {
   if (!state.loaded.news || force) {
     const grid = $("#news-grid");
-    if (grid) grid.innerHTML = skeletonCards(6);
+    if (grid) {
+      grid.innerHTML = skeletonCards(6);
+      applyViewMode(grid, "news");
+    }
     const select = $("#news-branch");
     if (select && !select.options.length) {
       select.innerHTML = (state.branches || []).map((branch) => `<option value="${esc(branch)}">${esc(branch)}</option>`).join("");
       select.value = state.profile.branch;
     }
-    await fetchNews(12, force);
+    try {
+      await fetchNews(12, force);
+    } catch (error) {
+      if (grid) {
+        grid.innerHTML = emptyState(
+          "alert",
+          "Briefings could not be loaded",
+          "The news feeds may be temporarily unavailable. Try again in a moment.",
+          `<button class="btn btn-secondary" type="button" data-action="refresh-news">${icon("refresh")}Try again</button>`
+        );
+        applyViewMode(grid, "news");
+      }
+      throw error;
+    }
   }
   renderNews();
 }
@@ -874,11 +914,12 @@ function renderNews() {
   const query = state.filters.newsQuery.trim().toLowerCase();
   const topic = state.filters.newsTopic;
   const filtered = (state.news || []).filter((item) => {
-    const haystack = `${item.title} ${item.description} ${(item.tags || []).join(" ")} ${(item.bullets || []).join(" ")}`.toLowerCase();
+    const haystack = `${item.title} ${item.description} ${item.source || ""} ${item.category || ""} ${(item.tags || []).join(" ")} ${(item.bullets || []).join(" ")}`.toLowerCase();
     const matchesTopic = topic === "All" || haystack.includes(topic.toLowerCase());
     return matchesTopic && (!query || haystack.includes(query));
   });
 
+  applyViewMode(grid, "news");
   renderNewsSource();
   renderNewsTopics();
   const countLabel = $("#news-count-label");
@@ -919,6 +960,8 @@ function renderNewsSource() {
 
 function newsCard(item) {
   const saved = isSaved("news", item.id);
+  const link = safeUrl(item.link);
+  const image = safeUrl(item.image);
   const tldr = item.tldr || "";
   const takeawayKey = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
   const tldrKey = takeawayKey(tldr);
@@ -931,16 +974,27 @@ function newsCard(item) {
       return key && key !== tldrKey && !tldrKey.includes(key);
     })
     .slice(0, 3);
+  const dateText = item.fallback
+    ? "Reading list · undated"
+    : item.published_at
+      ? `${fmtDate(item.published_at)} · ${timeAgo(item.published_at)}`
+      : "Date unavailable";
+  const imageMarkup = image
+    ? `<div class="news-image"><img src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('news-image-missing');this.remove()"></div>`
+    : `<div class="news-image news-image-missing" aria-hidden="true"></div>`;
   return `
     <article class="news-card" data-id="${esc(item.id)}">
+      ${imageMarkup}
       <div class="news-meta">
-        <span class="news-date">${item.published_at ? `${esc(fmtDate(item.published_at))} · ${esc(timeAgo(item.published_at))}` : "Date unavailable"}</span>
+        <span class="news-date">${esc(dateText)}</span>
+        ${item.category ? `<span class="pill pill-soft">${esc(item.category)}</span>` : ""}
         ${item.source ? `<span class="news-source">${esc(item.source)}</span>` : ""}
+        ${item.fallback ? `<span class="pill pill-gold">Reading list</span>` : ""}
         ${!tldr && !bullets.length ? `<span class="pill pill-soft">Headline only</span>` : ""}
         <span class="spacer"></span>
         <button class="icon-action ${saved ? "active" : ""}" type="button" aria-label="${saved ? "Remove bookmark" : "Save briefing"}" data-action="toggle-save" data-kind="news" data-id="${esc(item.id)}">${icon("bookmark")}</button>
       </div>
-      <h3 class="news-title">${item.link ? `<a href="${esc(safeUrl(item.link) || "#")}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title)}</h3>
+      <h3 class="news-title">${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title)}</h3>
       ${tldr ? `<p class="news-tldr">${esc(tldr)}</p>` : ""}
       ${bullets.length ? `<ul class="news-takeaways">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>` : ""}
       ${item.why ? `<div class="news-why"><span>${icon("sparkles")}Why it matters</span><p>${esc(item.why)}</p></div>` : ""}
@@ -949,7 +1003,7 @@ function newsCard(item) {
         <span class="mode-badge">${icon("news")}Briefing</span>
         <span class="spacer"></span>
         <button class="icon-action" type="button" title="Save to reading list" aria-label="Save to reading list" data-action="task-from" data-kind="news" data-id="${esc(item.id)}">${icon("tasks")}</button>
-        ${item.link ? `<a class="news-link" href="${esc(safeUrl(item.link) || "#")}" target="_blank" rel="noopener noreferrer">Full story ${icon("external")}</a>` : ""}
+        ${link ? `<a class="news-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Full story ${icon("external")}</a>` : ""}
       </div>
     </article>`;
 }
