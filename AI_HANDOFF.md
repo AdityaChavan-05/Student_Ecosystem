@@ -30,7 +30,7 @@ Student_Ecosystem/
   templates/index.html
   static/js/{core,views,tools,app}.js
   static/css/app.css
-  tests/test_app.py      # 63 passing regression tests
+  tests/test_app.py      # 64 passing regression tests
   requirements.txt
   pyproject.toml
   vercel.json
@@ -117,8 +117,9 @@ Earlier commits already on `main`:
 39. Encrypted per-user Gmail tokens with `cryptography.fernet.Fernet`, storing only ciphertext in SQLite. The key comes from `GMAIL_TOKEN_ENCRYPTION_KEY` or is derived from `SECRET_KEY`.
 40. Removed `GMAIL_TOKEN_FILE` and every browser-side token path; Gmail OAuth state and PKCE live in the Flask session, and disconnect revokes/deletes the user's token.
 41. Kept Gmail read-only: 48-hour recent messages, one selected email per summary, no background scanning, and `410` for the legacy bulk-analysis endpoint.
-42. Updated docs and the regression suite: 63 tests now cover signup/login/logout, CSRF rejection, cross-account isolation, encrypted token storage, the auth gate markup and absence of secrets in JS bundles.
+42. Updated docs and the regression suite: 64 tests now cover signup/login/logout, CSRF rejection, cross-account isolation, encrypted token storage, the auth gate markup and absence of secrets in JS bundles.
 43. Bumped static asset URLs to `?v=11` after the auth UI and CSS changes.
+44. Made the signed session self-contained so sign-in does not bounce on Vercel when a different function instance has an empty SQLite file; workspace data remains ephemeral there.
 
 ## 6. Bugs identified
 
@@ -174,7 +175,7 @@ Automated checks covered:
 ## 9. Test results
 
 - `python -m py_compile`: passed.
-- `python -m pytest`: **63 passed**.
+- `python -m pytest`: **64 passed**.
 - `git diff --check`: passed.
 - Secret scan: no hardcoded key values in the working tree; only the placeholder in `README.md` and empty environment entries in `.env.example`.
 
@@ -271,7 +272,7 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - Gmail is a host-configured, per-account opt-in showcase guarded by `GMAIL_ENABLED`. It uses the exact read-only Gmail scope, validates state and PKCE in the Flask session, encrypts tokens in SQLite per user, lists only messages from the previous 48 hours, summarizes only a message the user selects, and disconnects by revoking/deleting that user's token.
 - The old automatic/bulk Gmail analysis UI was removed and `/api/gmail/analyse` now returns `410`. No background Gmail scanning or token/localStorage access exists in the frontend.
 - `SESSION_COOKIE_HTTPONLY`, `SameSite=Lax` and HTTPS-only cookies (except documented localhost development) harden the OAuth session.
-- Test suite: 63 passing locally. Live Google OAuth, Vercel runtime and authorized Instagram/Threads APIs remain unverified in this environment.
+- Test suite: 64 passing locally. Live Google OAuth, Vercel runtime and authorized Instagram/Threads APIs remain unverified in this environment.
 
 ## 22. Multi-user accounts and per-user Gmail
 
@@ -279,4 +280,4 @@ Local tests passed. **Deployment was not verified** because no Vercel CLI, deplo
 - The seeded academic vault library is intentionally shared (`user_id IS NULL`); everything a student adds or saves is private to that account.
 - Gmail is opt-in per account through the host's single Google OAuth client. Tokens are encrypted at rest in SQLite, never sent to the browser, and are deleted on disconnect.
 - Browser smoke test passed locally: signup, task creation, sign out, signup of a second account with no access to the first account's task, sign back in to the first account, disabled Gmail status, Settings identity rows and the initial auth gate.
-- Vercel remains a demo deployment only because its SQLite fallback lives in ephemeral `/tmp`; use a persistent database/volume for real accounts.
+- Vercel remains a demo deployment only because its SQLite fallback lives in ephemeral `/tmp`; the signed session itself carries identity so sign-in survives a different instance, but saved workspace data does not. A stable `SECRET_KEY` is still required. Use a persistent database/volume for real accounts.

@@ -713,15 +713,26 @@ PUBLIC_API_PATHS = {
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-def current_user_id() -> str | None:
-    """Return the signed-in account id, clearing stale sessions safely."""
+def session_user() -> dict | None:
+    """Return the signed-in account from the session, with a DB fallback."""
     user_id = session.get("user_id")
     if not user_id:
         return None
-    if not get_user(user_id):
-        session.clear()
-        return None
-    return user_id
+    cached = session.get("user")
+    if isinstance(cached, dict) and cached.get("id") == user_id:
+        return cached
+    return get_user(user_id)
+
+
+def current_user_id() -> str | None:
+    """Return the signed-in account id from the signed session.
+
+    The identity is deliberately self-contained: a serverless instance with a
+    fresh/empty SQLite file can still recognise the user after login. The
+    cookie is signed, so the browser cannot forge it.
+    """
+    user_id = session.get("user_id")
+    return str(user_id) if user_id else None
 
 
 def _csrf_token() -> str:
@@ -1754,6 +1765,7 @@ def auth_signup():
     session.clear()
     session.permanent = True
     session["user_id"] = user["id"]
+    session["user"] = user
     return jsonify(
         {
             "success": True,
@@ -1780,6 +1792,7 @@ def auth_login():
     session.clear()
     session.permanent = True
     session["user_id"] = user["id"]
+    session["user"] = user
     return jsonify({"success": True, "user": user, "csrf_token": _csrf_token()})
 
 
@@ -1795,7 +1808,7 @@ def auth_me():
     return jsonify(
         {
             "authenticated": bool(user_id),
-            "user": get_user(user_id) if user_id else None,
+            "user": session_user(),
             "csrf_token": _csrf_token(),
             "password_min_length": PASSWORD_MIN_LENGTH,
         }
@@ -1829,7 +1842,7 @@ def bootstrap():
         profile["branch"] = branches[0]
     return jsonify(
         {
-            "user": get_user(user_id) if user_id else None,
+            "user": session_user(),
             "csrf_token": _csrf_token(),
             "profile": profile,
             "branches": branches,

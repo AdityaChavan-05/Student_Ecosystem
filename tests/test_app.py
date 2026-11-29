@@ -22,6 +22,7 @@ os.environ["AI_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 
 import app as application  # noqa: E402  (must follow env setup)
+import database  # noqa: E402
 
 
 class AuthClient:
@@ -176,6 +177,20 @@ def test_signup_login_and_logout_use_server_side_sessions():
     user = correct.get_json()["user"]
     assert set(user) == {"id", "email", "created_at", "last_login_at"}
     assert "password_hash" not in user
+
+
+def test_signed_session_survives_missing_serverless_user_row():
+    """A fresh serverless instance may have an empty SQLite file."""
+    signed = make_signed_in_client("serverless-session@example.com")
+    assert signed.get("/api/bootstrap").status_code == 200
+
+    with database.get_connection() as connection:
+        connection.execute("DELETE FROM users WHERE id = ?", (signed.user_id,))
+
+    identity = signed.get("/api/auth/me").get_json()
+    assert identity["authenticated"] is True
+    assert identity["user"]["id"] == signed.user_id
+    assert signed.get("/api/bootstrap").status_code == 200
 
 
 def test_unsafe_api_requires_csrf_token():
