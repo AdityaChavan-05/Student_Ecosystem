@@ -12,8 +12,8 @@ Built as a zero-build **Flask + SQLite + vanilla JavaScript** single-page app. N
 | --- | --- |
 | **Overview** | Greeting, daily AI briefing, live stats, focus ring, next deadlines, quick actions. |
 | **MIT-WPU Updates** | Scrapes the official MIT-WPU site (home, notices, news, events), classifies each item, extracts deadlines and writes a TL;DR + "what to do", then merges a curated campus guide when the site is unreachable. Notices / Events / Examination / Placement / Social tabs and configured official profile shortcuts live here. |
-| **Hackathons & Events** | 20 curated, roll-forward opportunities (hackathons, contests, open source, fellowships, workshops, summits, internships) with deadline, mode, location, prize/perks, "why it's worth it", filters, saving and one-click deadline tasks. |
-| **AI News & Briefings** | Multi-source RSS (Google News, Bing News, major engineering publications) filtered by branch, deduplicated and ranked so stories with real summaries surface first, then distilled into TL;DR + takeaways. Headline-only feeds are labelled honestly instead of being padded. Falls back to a curated reading list. |
+| **Hackathons & Events** | Live, verified hackathons, workshops, conferences and campus events from Devfolio, Devpost, Major League Hacking, Luma and the official MIT-WPU site. Each card carries the official poster, exact dates, deadline, mode, location, prize/perks, a source badge, a direct official link and "why it's worth it". A curated evergreen directory fills the gaps when a provider is down. |
+| **AI News & Briefings** | Multi-source RSS (Google News, a student-specific query, Bing News and engineering/India publications) filtered by branch, deduplicated and ranked for student usefulness. Every card shows the exact publication date, source and a "why it matters" line, then a TL;DR + takeaways. Stories are remembered in SQLite: once shown, an article is not shown again on a later day, so each daily edition is genuinely new. Falls back to a curated reading list on a quiet day. |
 | **Mail Summarizer** | Paste a notice or upload `.eml` / `.txt` (drag-and-drop supported). Returns TL;DR, deadlines, action items, category, urgency and tags; saves every summary and converts any action into a task. |
 | **Academic Vault** | 28 seeded resources plus your own links/notes: subjects, branch scope, types (course, notes, video, practice, tool), starring, search and filters. |
 | **Task Hub** | Kanban board (To do / In progress / Done) with drag-and-drop, priorities, due dates, tags, overdue tracking and source links back to campus notices, opportunities, news and mail summaries. |
@@ -75,6 +75,8 @@ The College Hub supports profile shortcuts and, where you supply authorised cred
 4. In Vercel, set `INSTAGRAM_API_HOST=graph.facebook.com`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, and a random `CRON_SECRET` (letters/numbers only). Redeploy so Vercel captures the new secrets.
 5. `vercel.json` schedules `GET /api/social/poll` once daily. Vercel authenticates it with `Authorization: Bearer <CRON_SECRET>`. On Hobby plans daily is the minimum interval; on Pro you can reduce the cron expression to poll more often.
 
+The same `CRON_SECRET` protects two more daily jobs: `/api/events/refresh` (rebuilds the live hackathon/event feed) and `/api/news/refresh` (builds a new dated news edition for the saved branch). Both are safe to call manually with the bearer header.
+
 The first successful poll records existing posts as already seen. Later polls create an in-app notification only for genuinely new posts. The latest real post appears on the **MIT-WPU Updates** screen, directly below the profile shortcuts and above the search bar; until then that area shows a neutral placeholder. Stories are not included, because Instagram does not expose other accounts' stories through Business Discovery.
 
 Keep tokens only in `.env`/host environment variables, never in frontend code, commits or screenshots. If a request fails, the app simply shows the configured shortcuts and a short "unavailable" note.
@@ -108,6 +110,12 @@ All settings live in `.env` (see `.env.example`) and are read by `config.py`.
 | `BRIEFING_CACHE_MINUTES` | `360` | Daily briefing cache TTL. |
 | `AI_CACHE_MINUTES` | `10080` | AI result cache TTL (7 days). |
 | `SOCIAL_CACHE_MINUTES` | `30` | Cache TTL for authorised social updates. |
+| `EVENTS_CACHE_MINUTES` | `180` | Shared live-event cache TTL. |
+| `EVENT_REQUEST_TIMEOUT` | `9` | Per-source timeout when fetching hackathons and events. |
+| `MAX_EVENTS` | `60` | Maximum live events kept and returned. |
+| `NEWS_MAX_AGE_DAYS` | `7` | Stories older than this are not shown even if unseen. |
+| `NEWS_SEEN_DAYS` | `30` | How long shown-story history is kept. |
+| `NEWS_MIN_FRESH` | `6` | Target number of genuinely new stories per daily feed. |
 | `INSTAGRAM_DISCOVERY_USERNAMES` | `mitwpuofficial` | Public professional accounts watched for new posts. Empty disables watching. |
 | `INSTAGRAM_WATCH_LIMIT` | `5` | Number of recent watched posts checked per poll. |
 | `CORS_ORIGINS` | empty (same-origin) | Comma-separated allowed origins. Avoid `*` on a public deployment. |
@@ -121,8 +129,8 @@ No secrets are hard-coded; the repository ships only safe defaults. `.env` is gi
 Every external dependency has a graceful degradation path:
 
 1. **Campus feed** — MIT-WPU pages are fetched in parallel with a timeout and parsed with BeautifulSoup. If every page fails, a curated 12-item campus guide (with relative deadlines) is returned and clearly labelled "Curated campus guide" in the UI.
-2. **Opportunities** — seeded curated listings with deadlines rolled forward automatically so the radar never goes stale or empty.
-3. **News** — Google News RSS + Bing News RSS + publication feeds are deduplicated, branch-filtered and ranked by recency plus real summary text. Publication feeds are fetched in parallel so briefs have substance; when a feed only carries a headline, the card says so. One shared cache serves every page size and search, so tabs and briefings do not refetch the same query. A transient 429/5xx gets one short, jittered retry; if a provider is still throttled, the app reuses a recent cached feed (clearly marked "stale") instead of fabricating stories, and a curated reading list fills any remaining gap.
+2. **Hackathons & events** — Devfolio, Devpost, MLH, Luma and the MIT-WPU events page are fetched in parallel with short timeouts. Results are deduplicated, stored in SQLite and pruned when an event ends or disappears from a source that answered successfully. If every provider is down, the last good rows stay visible and the response is marked `stale`; a curated evergreen directory keeps the page useful.
+3. **News** — Google News (broad + student-focused), Bing News and publication feeds (IEEE Spectrum, MIT News, Ars Technica, The Verge, Analytics India Magazine, Inc42, YourStory, Indian Express Education) are deduplicated with canonical URLs, branch-filtered and ranked by recency, substance and student relevance. Every card shows its exact date. A `news_seen` table records what was shown: same-day refreshes may keep a story, but it is never repeated on a later day. One shared cache serves every page size and search. A transient 429/5xx gets one short, jittered retry; if a provider is still throttled, the app reuses a recent cached feed (clearly marked "stale") instead of fabricating stories, and a curated reading list fills any remaining gap.
 4. **AI** — Gemini with model-level fallbacks; on any failure the deterministic summarizer (sentence scoring, date extraction, action-verb detection, category/urgency/tag inference) takes over. Summaries are cached in SQLite.
 5. **Storage** — local SQLite with WAL mode; no Supabase or cloud account needed.
 6. **Uploads** — `.eml` is parsed with the standard library (subject/from/plain-text body extracted), `.txt`/`.md` are read directly, PDFs via `pypdf` when available. Files are processed in memory; nothing is written to disk.
@@ -142,8 +150,11 @@ All endpoints return JSON. Errors use `{"error": "..."}` with an appropriate sta
 | `GET` | `/api/stats` | Aggregate counts (tasks, overdue, due this week, bookmarks, summaries, vault, opportunities). |
 | `GET` | `/api/college-updates?limit=&refresh=&category=&q=` | Campus feed with category counts and live/curated/social status. |
 | `GET` | `/api/social-updates?limit=&refresh=` | Official authorised social posts plus configured profile shortcuts. |
-| `GET` | `/api/opportunities?track=&mode=&deadline=&saved=&q=&refresh=` | Opportunity radar; refresh rolls recurring deadlines forward. |
-| `GET` | `/api/news?branch=&limit=&refresh=&q=&preferences=` | Summarized news briefings with optional topic filtering. |
+| `GET` | `/api/events?track=&mode=&deadline=&saved=&q=&limit=&refresh=` | Live verified events with posters, dates, source badges and official links. |
+| `GET` | `/api/opportunities?...` | Backward-compatible alias for `/api/events`. |
+| `GET` / `POST` | `/api/events/refresh` | Protected daily cron: refresh live events from all sources. |
+| `GET` | `/api/news?branch=&limit=&refresh=&q=&preferences=` | Dated, student-focused briefings that do not repeat prior days. |
+| `GET` / `POST` | `/api/news/refresh` | Protected daily cron: build a fresh edition for the saved branch. |
 | `GET` | `/api/briefing?refresh=` | Daily briefing generated from live context. |
 | `POST` | `/api/summarize` | JSON `{text, subject, sender, create_task}` **or** multipart file upload. |
 | `GET` / `POST` | `/api/summaries` | List saved summaries / summarize a post body. |
@@ -176,7 +187,8 @@ Student_Ecosystem-main/
 ├── seed_data.py         # Curated campus guide, opportunities, vault resources, news fallback
 ├── ai_summarizer.py     # Gemini client + fallback, notice/news/briefing summarization
 ├── college_fetcher.py   # Parallel MIT-WPU scraping, classification, curated merge
-├── news_fetcher.py      # Multi-source RSS, dedupe, branch filtering
+├── event_fetcher.py     # Devfolio/Devpost/MLH/Luma/MIT-WPU live event aggregation
+├── news_fetcher.py      # Multi-source RSS, dedupe, branch filtering, student relevance
 ├── social_fetcher.py    # Optional official LinkedIn/Instagram adapters and links
 ├── categories.py        # Branch mappings and keyword routing
 ├── data_cleaner.py      # Text cleaning helpers
@@ -249,7 +261,8 @@ CMD ["gunicorn", "-w", "2", "-b", "0.0.0.0:8000", "app:app"]
 | --- | --- |
 | "Curated campus guide" badge | The MIT-WPU site was unreachable or changed structure. The app stays useful; update `COLLEGE_WEBSITE_URL` or selectors in `college_fetcher.py` if needed. |
 | "Smart local summaries" | No `AI_API_KEY`, or Gemini was rate-limited/timed out. Everything still works. |
-| News looks old | Feeds are cached for `NEWS_CACHE_MINUTES`; press **Refresh** or lower the TTL. |
+| News looks old | Feeds are cached for `NEWS_CACHE_MINUTES`; press **Refresh**. Stories older than `NEWS_MAX_AGE_DAYS` and stories already shown on a previous day are hidden by design. |
+| Event list is empty | All five event sources may be temporarily down. The curated directory still renders; check `/api/events?refresh=true` or the `source_status` field. |
 | Database reset | Delete `instance/student_ecosystem.db`; it is recreated and reseeded on the next request. |
 | Port already in use | Set `PORT=5001` in `.env` or run `flask --app app run --port 5001`. |
 

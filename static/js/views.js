@@ -23,9 +23,10 @@ async function fetchCampus(limit = 14, force = false) {
 }
 
 async function fetchOpportunities(force = false) {
-  const data = await api(`/api/opportunities${force ? "?refresh=true" : ""}`);
-  state.opportunities = data.opportunities || [];
+  const data = await api(`/api/events${force ? "?refresh=true" : ""}`, { timeout: 70000 });
+  state.opportunities = data.events || data.opportunities || [];
   state.oppTracks = data.tracks || [];
+  state.oppMeta = data;
   state.loaded.opportunities = true;
   return data;
 }
@@ -339,7 +340,7 @@ function renderLineup() {
       icon: "trophy",
       tone: "",
       title: opportunity.title,
-      meta: `${opportunity.track} · ${opportunity.deadline ? deadlineLabel(opportunity.deadline).text : "Rolling"}`,
+      meta: `${opportunity.track} · ${opportunity.date_label || (opportunity.deadline ? deadlineLabel(opportunity.deadline).text : "Rolling")}`,
     });
   }
   if (news) {
@@ -348,7 +349,7 @@ function renderLineup() {
       icon: "news",
       tone: "mint",
       title: news.title,
-      meta: `${news.published_at ? timeAgo(news.published_at) : "Briefing ready"}`,
+      meta: `${news.published_at ? `${fmtDate(news.published_at)} · ${timeAgo(news.published_at)}` : "Briefing ready"}`,
     });
   } else if (task) {
     items.push({
@@ -745,12 +746,13 @@ function renderOpportunityStats() {
     const days = daysUntil(item.deadline);
     return days !== null && days >= 0 && days <= 7;
   }).length;
+  const live = all.filter((item) => item.is_live).length;
   const online = all.filter((item) => item.mode === "Online").length;
   const cards = [
-    { value: all.length, label: "Curated opportunities", icon: "trophy", tone: "" },
+    { value: all.length, label: "Events & listings", icon: "trophy", tone: "" },
     { value: closing, label: "Closing this week", icon: "clock", tone: "warm" },
+    { value: live, label: "Verified live now", icon: "check", tone: "mint" },
     { value: saved, label: "Saved to your radar", icon: "bookmark", tone: "gold" },
-    { value: online, label: "Fully online", icon: "compass", tone: "mint" },
   ];
   container.innerHTML = cards
     .map(
@@ -787,13 +789,22 @@ function opportunityCard(item) {
   const deadline = deadlineLabel(item.deadline);
   const days = daysUntil(item.deadline);
   const url = safeUrl(item.url);
+  const sourceUrl = safeUrl(item.origin_url);
+  const poster = safeUrl(item.poster_url);
   const urgent = days !== null && days >= 0 && days <= 7;
   const trackClass = String(item.track || "Hackathon").toLowerCase().replace(/\s+/g, "-");
+  const dateText = item.date_label || (item.starts_at ? fmtDate(item.starts_at) : "See official page");
   return `
     <article class="opp-card track-${esc(trackClass)}" data-id="${esc(item.id)}">
+      ${
+        poster
+          ? `<div class="opp-poster"><img src="${esc(poster)}" alt="${esc(item.title)} poster" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('poster-missing');this.remove()"></div>`
+          : `<div class="opp-poster poster-missing" aria-hidden="true"></div>`
+      }
       <div class="opp-top">
         <span class="pill opp-track">${esc(item.track)}</span>
         <span class="pill ${item.mode === "Online" ? "pill-mint" : item.mode === "Hybrid" ? "pill-warm" : "pill-soft"}">${esc(item.mode)}</span>
+        ${item.verified ? `<span class="pill pill-verified">${icon("check")}Verified</span>` : ""}
         <span class="spacer"></span>
         <button class="icon-action ${saved ? "active" : ""}" type="button" aria-label="${saved ? "Remove bookmark" : "Save opportunity"}" data-action="toggle-save" data-kind="opportunity" data-id="${esc(item.id)}">${icon("bookmark")}</button>
       </div>
@@ -805,17 +816,22 @@ function opportunityCard(item) {
         <p>${esc(item.why)}</p>
       </div>
       <div class="opp-meta">
-        <div class="opp-meta-item"><span>Deadline</span><strong>${item.deadline ? esc(fmtDate(item.deadline)) : "Rolling"}</strong></div>
+        <div class="opp-meta-item"><span>Deadline</span><strong>${item.deadline ? esc(fmtDate(item.deadline)) : "Rolling"}</strong><strong class="small">${esc(deadline.text)}</strong></div>
+        <div class="opp-meta-item"><span>Event dates</span><strong>${esc(dateText)}</strong></div>
         <div class="opp-meta-item"><span>Mode</span><strong>${esc(item.mode)}</strong><strong class="small">${esc(item.location || "")}</strong></div>
         <div class="opp-meta-item"><span>Prize / perks</span><strong>${esc(truncate(item.prize || "Varies", 70))}</strong></div>
-        <div class="opp-meta-item"><span>Starts</span><strong>${item.starts_at ? esc(fmtDate(item.starts_at)) : "See official page"}</strong></div>
       </div>
       <div class="opp-tags">${(item.tags || []).slice(0, 4).map((tag) => `<span class="opp-tag">${esc(tag)}</span>`).join("")}</div>
       <div class="opp-foot">
         <span class="opp-deadline ${urgent ? "urgent" : ""}">${icon("clock")}${esc(deadline.text)}</span>
         <span class="spacer"></span>
         <button class="icon-action" type="button" title="Add deadline to tasks" aria-label="Add deadline to tasks" data-action="task-from" data-kind="opportunity" data-id="${esc(item.id)}">${icon("calendar")}</button>
-        ${url ? `<a class="apply-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Apply ${icon("external")}</a>` : `<span class="pill pill-soft">Link unavailable</span>`}
+        ${
+          sourceUrl
+            ? `<a class="opp-source" href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer" title="Official source">${icon("check")}${esc(item.origin || "Official source")}</a>`
+            : `<span class="opp-source muted">${esc(item.origin || "Curated")}</span>`
+        }
+        ${url ? `<a class="apply-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Official page ${icon("external")}</a>` : `<span class="pill pill-soft">Link unavailable</span>`}
       </div>
     </article>`;
 }
@@ -888,12 +904,14 @@ function renderNewsSource() {
   const container = $("#news-source");
   if (!container) return;
   const meta = state.newsMeta || {};
+  const edition = meta.as_of_date ? `Edition ${fmtDate(meta.as_of_date)}` : "Today's edition";
   container.className = "source-strip";
   container.innerHTML = `
     <span class="live-dot"></span>
-    <strong>Briefing feed</strong>
+    <strong>${esc(edition)}</strong>
     <span class="sep">·</span>
     <span>${esc(state.profile.branch)}</span>
+    ${meta.stale ? `<span class="sep">·</span><span>Last cached feed</span>` : ""}
     <span class="spacer"></span>
     <span>${meta.updated_at ? `Updated ${timeAgo(meta.updated_at)}` : "Just now"}</span>
   `;
@@ -916,19 +934,22 @@ function newsCard(item) {
   return `
     <article class="news-card" data-id="${esc(item.id)}">
       <div class="news-meta">
-        <span class="news-date">${item.published_at ? esc(timeAgo(item.published_at)) : "Briefing"}</span>
+        <span class="news-date">${item.published_at ? `${esc(fmtDate(item.published_at))} · ${esc(timeAgo(item.published_at))}` : "Date unavailable"}</span>
+        ${item.source ? `<span class="news-source">${esc(item.source)}</span>` : ""}
         ${!tldr && !bullets.length ? `<span class="pill pill-soft">Headline only</span>` : ""}
         <span class="spacer"></span>
         <button class="icon-action ${saved ? "active" : ""}" type="button" aria-label="${saved ? "Remove bookmark" : "Save briefing"}" data-action="toggle-save" data-kind="news" data-id="${esc(item.id)}">${icon("bookmark")}</button>
       </div>
-      <h3 class="news-title">${esc(item.title)}</h3>
+      <h3 class="news-title">${item.link ? `<a href="${esc(safeUrl(item.link) || "#")}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>` : esc(item.title)}</h3>
       ${tldr ? `<p class="news-tldr">${esc(tldr)}</p>` : ""}
       ${bullets.length ? `<ul class="news-takeaways">${bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>` : ""}
+      ${item.why ? `<div class="news-why"><span>${icon("sparkles")}Why it matters</span><p>${esc(item.why)}</p></div>` : ""}
       <div class="news-tags">${(item.tags || []).slice(0, 4).map((tag) => `<span class="news-tag">${esc(tag)}</span>`).join("")}</div>
       <div class="news-foot">
         <span class="mode-badge">${icon("news")}Briefing</span>
         <span class="spacer"></span>
         <button class="icon-action" type="button" title="Save to reading list" aria-label="Save to reading list" data-action="task-from" data-kind="news" data-id="${esc(item.id)}">${icon("tasks")}</button>
+        ${item.link ? `<a class="news-link" href="${esc(safeUrl(item.link) || "#")}" target="_blank" rel="noopener noreferrer">Full story ${icon("external")}</a>` : ""}
       </div>
     </article>`;
 }

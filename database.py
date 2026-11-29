@@ -162,14 +162,37 @@ CREATE TABLE IF NOT EXISTS opportunities (
     location       TEXT NOT NULL DEFAULT '',
     deadline       TEXT NOT NULL DEFAULT '',
     starts_at      TEXT NOT NULL DEFAULT '',
+    ends_at        TEXT NOT NULL DEFAULT '',
+    date_label     TEXT NOT NULL DEFAULT '',
     prize          TEXT NOT NULL DEFAULT '',
     perks          TEXT NOT NULL DEFAULT '',
     url            TEXT NOT NULL DEFAULT '',
+    source_url     TEXT NOT NULL DEFAULT '',
+    poster_url     TEXT NOT NULL DEFAULT '',
+    verified       INTEGER NOT NULL DEFAULT 0,
+    fetched_at     TEXT NOT NULL DEFAULT '',
+    last_seen_at   TEXT NOT NULL DEFAULT '',
     tags           TEXT NOT NULL DEFAULT '[]',
     recurrence_days INTEGER NOT NULL DEFAULT 365,
     source         TEXT NOT NULL DEFAULT 'curated',
     created_at     TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS news_seen (
+    item_key        TEXT PRIMARY KEY,
+    title           TEXT NOT NULL DEFAULT '',
+    first_seen_at   TEXT NOT NULL,
+    first_seen_date TEXT NOT NULL,
+    last_shown_at   TEXT NOT NULL,
+    last_shown_date TEXT NOT NULL,
+    times_shown     INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_news_seen_first_date
+ON news_seen(first_seen_date);
+
+CREATE INDEX IF NOT EXISTS idx_news_seen_last_date
+ON news_seen(last_shown_date);
 
 CREATE TABLE IF NOT EXISTS gmail_processed_messages (
     message_id       TEXT PRIMARY KEY,
@@ -215,6 +238,42 @@ CREATE INDEX IF NOT EXISTS idx_vault_subject ON vault(subject);
 """
 
 
+def _migrate_opportunities(connection) -> None:
+    """Add columns introduced after the first release to an existing table.
+
+    SQLite does not support ``ADD COLUMN IF NOT EXISTS``, so the current column
+    set is read first. This keeps older local databases (and the user's
+    ``instance`` database) working without a manual migration.
+    """
+    existing = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(opportunities)").fetchall()
+    }
+    additions = {
+        "ends_at": "TEXT NOT NULL DEFAULT ''",
+        "date_label": "TEXT NOT NULL DEFAULT ''",
+        "source_url": "TEXT NOT NULL DEFAULT ''",
+        "poster_url": "TEXT NOT NULL DEFAULT ''",
+        "verified": "INTEGER NOT NULL DEFAULT 0",
+        "fetched_at": "TEXT NOT NULL DEFAULT ''",
+        "last_seen_at": "TEXT NOT NULL DEFAULT ''",
+    }
+    for column, ddl in additions.items():
+        if column not in existing:
+            connection.execute(
+                f"ALTER TABLE opportunities ADD COLUMN {column} {ddl}"
+            )
+
+    # The original curated seeds carried relative "days" offsets, which became
+    # fabricated deadlines. Curated entries are evergreen now; live events own
+    # their real dates. Clearing these once per boot keeps old local databases
+    # honest without touching verified live rows.
+    connection.execute(
+        "UPDATE opportunities SET deadline = '', starts_at = '' "
+        "WHERE source = 'curated' AND verified = 0"
+    )
+
+
 def init_db() -> None:
     """Create tables and seed first-run content (idempotent)."""
     global _INITIALISED
@@ -223,6 +282,7 @@ def init_db() -> None:
             return
         with get_connection() as connection:
             connection.executescript(SCHEMA)
+            _migrate_opportunities(connection)
         _INITIALISED = True
 
     # Imported lazily to avoid a circular import at module load time.
@@ -1096,9 +1156,11 @@ def delete_bookmark(bookmark_id: str) -> bool:
 def _opportunity_row(row: dict) -> dict:
     item = dict(row)
     item["tags"] = _json(item.get("tags"), [])
+    item["verified"] = bool(item.get("verified"))
     item["deadline_passed"] = bool(
         item.get("deadline") and item["deadline"] < today().isoformat()
     )
+    item["is_live"] = bool(item.get("source") and item.get("source") != "curated")
     return item
 
 
@@ -1115,9 +1177,16 @@ def upsert_opportunity(data: dict) -> dict:
         "location": (data.get("location") or "")[:200],
         "deadline": (data.get("deadline") or "")[:32],
         "starts_at": (data.get("starts_at") or "")[:32],
+        "ends_at": (data.get("ends_at") or "")[:32],
+        "date_label": (data.get("date_label") or "")[:120],
         "prize": (data.get("prize") or "")[:200],
         "perks": (data.get("perks") or "")[:400],
         "url": (data.get("url") or "")[:1200],
+        "source_url": (data.get("source_url") or "")[:1200],
+        "poster_url": (data.get("poster_url") or "")[:1200],
+        "verified": 1 if data.get("verified") else 0,
+        "fetched_at": (data.get("fetched_at") or utcnow())[:32],
+        "last_seen_at": (data.get("last_seen_at") or utcnow())[:32],
         "tags": _dumps(data.get("tags") or []),
         "recurrence_days": int(data.get("recurrence_days") or 365),
         "source": (data.get("source") or "curated")[:40],
@@ -1128,12 +1197,14 @@ def upsert_opportunity(data: dict) -> dict:
             """
             INSERT INTO opportunities (
                 id, title, organizer, description, why, track, mode, location,
-                deadline, starts_at, prize, perks, url, tags, recurrence_days,
-                source, created_at
+                deadline, starts_at, ends_at, date_label, prize, perks, url,
+                source_url, poster_url, verified, fetched_at, last_seen_at,
+                tags, recurrence_days, source, created_at
             ) VALUES (
                 :id, :title, :organizer, :description, :why, :track, :mode, :location,
-                :deadline, :starts_at, :prize, :perks, :url, :tags, :recurrence_days,
-                :source, :created_at
+                :deadline, :starts_at, :ends_at, :date_label, :prize, :perks, :url,
+                :source_url, :poster_url, :verified, :fetched_at, :last_seen_at,
+                :tags, :recurrence_days, :source, :created_at
             )
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
@@ -1145,9 +1216,16 @@ def upsert_opportunity(data: dict) -> dict:
                 location = excluded.location,
                 deadline = excluded.deadline,
                 starts_at = excluded.starts_at,
+                ends_at = excluded.ends_at,
+                date_label = excluded.date_label,
                 prize = excluded.prize,
                 perks = excluded.perks,
                 url = excluded.url,
+                source_url = excluded.source_url,
+                poster_url = excluded.poster_url,
+                verified = excluded.verified,
+                fetched_at = excluded.fetched_at,
+                last_seen_at = excluded.last_seen_at,
                 tags = excluded.tags,
                 recurrence_days = excluded.recurrence_days,
                 source = excluded.source
@@ -1199,7 +1277,8 @@ def list_opportunities(
     sql = (
         "SELECT * FROM opportunities WHERE "
         + " AND ".join(clauses)
-        + " ORDER BY CASE WHEN deadline = '' THEN 1 ELSE 0 END,"
+        + " ORDER BY CASE WHEN source = 'curated' THEN 2 "
+        "WHEN deadline = '' THEN 1 ELSE 0 END,"
         " deadline ASC, title ASC"
     )
     with get_connection() as connection:
@@ -1212,6 +1291,127 @@ def count_opportunities() -> int:
     with get_connection() as connection:
         row = connection.execute("SELECT COUNT(*) AS total FROM opportunities").fetchone()
     return int(row["total"] if row else 0)
+
+
+def prune_events(source: str, seen_ids: list[str]) -> int:
+    """Delete live events from one source that were absent from the last fetch.
+
+    Only call this when that source actually answered successfully; otherwise a
+    temporary outage would erase a good cached list.
+    """
+    init_db()
+    source = (source or "").strip()
+    if not source or source == "curated":
+        return 0
+    seen_ids = [str(item) for item in seen_ids if item]
+    with get_connection() as connection:
+        if not seen_ids:
+            cursor = connection.execute(
+                "DELETE FROM opportunities WHERE source = ?", (source,)
+            )
+        else:
+            placeholders = ",".join("?" for _ in seen_ids)
+            cursor = connection.execute(
+                f"DELETE FROM opportunities WHERE source = ? "
+                f"AND id NOT IN ({placeholders})",
+                [source, *seen_ids],
+            )
+    return cursor.rowcount or 0
+
+
+def prune_expired_events(today_iso: str | None = None) -> int:
+    """Remove live events whose end date is already in the past."""
+    init_db()
+    cutoff = (today_iso or today().isoformat())[:10]
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM opportunities WHERE source != 'curated' "
+            "AND ends_at != '' AND substr(ends_at, 1, 10) < ?",
+            (cutoff,),
+        )
+    return cursor.rowcount or 0
+
+
+# ---------------------------------------------------------------------------
+# News seen history (prevents repeating yesterday's stories)
+# ---------------------------------------------------------------------------
+
+def get_news_seen(keys: list[str]) -> dict[str, dict]:
+    """Return seen metadata for the supplied canonical news keys."""
+    init_db()
+    keys = [str(key) for key in keys if key]
+    if not keys:
+        return {}
+    result: dict[str, dict] = {}
+    with get_connection() as connection:
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = connection.execute(
+                f"SELECT item_key, first_seen_date, last_shown_date, times_shown "
+                f"FROM news_seen WHERE item_key IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                result[row["item_key"]] = dict(row)
+    return result
+
+
+def record_news_seen(items: list[dict]) -> int:
+    """Mark the supplied articles as shown today (idempotent per key)."""
+    init_db()
+    if not items:
+        return 0
+    now = utcnow()
+    day = today().isoformat()
+    recorded = 0
+    with get_connection() as connection:
+        for item in items:
+            key = str(item.get("item_key") or item.get("id") or "").strip()
+            if not key:
+                continue
+            title = str(item.get("title") or "")[:300]
+            connection.execute(
+                """
+                INSERT INTO news_seen (
+                    item_key, title, first_seen_at, first_seen_date,
+                    last_shown_at, last_shown_date, times_shown
+                ) VALUES (?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(item_key) DO UPDATE SET
+                    title = excluded.title,
+                    last_shown_at = excluded.last_shown_at,
+                    last_shown_date = excluded.last_shown_date,
+                    times_shown = news_seen.times_shown + 1
+                """,
+                (key, title, now, day, now, day),
+            )
+            recorded += 1
+    return recorded
+
+
+def recent_news_titles(days: int = 2, limit: int = 8) -> list[dict]:
+    """Return headlines surfaced recently so a briefing can avoid repeating them."""
+    init_db()
+    cutoff = (today() - timedelta(days=max(1, int(days)))).isoformat()
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT title, first_seen_date, last_shown_date FROM news_seen "
+            "WHERE last_shown_date >= ? ORDER BY last_shown_date DESC, "
+            "times_shown DESC, title ASC LIMIT ?",
+            (cutoff, max(1, int(limit))),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def prune_news_seen(days: int = 30) -> int:
+    """Drop history older than the retention window."""
+    init_db()
+    cutoff = (today() - timedelta(days=max(1, int(days)))).isoformat()
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM news_seen WHERE last_shown_date < ?", (cutoff,)
+        )
+    return cursor.rowcount or 0
 
 
 # ---------------------------------------------------------------------------
@@ -1251,6 +1451,10 @@ def get_stats() -> dict:
         starred = connection.execute(
             "SELECT COUNT(*) AS total FROM vault WHERE starred = 1"
         ).fetchone()["total"]
+        events_live = connection.execute(
+            "SELECT COUNT(*) AS total FROM opportunities "
+            "WHERE source != 'curated' AND source != ''"
+        ).fetchone()["total"]
     return {
         "tasks_open": tasks_open,
         "tasks_done": tasks_done,
@@ -1261,6 +1465,7 @@ def get_stats() -> dict:
         "vault": vault,
         "starred": starred,
         "opportunities": count_opportunities(),
+        "events_live": events_live,
         "social_alerts": count_unread_social_alerts(),
         "streak": min(7, tasks_done) or 1,
     }

@@ -12,6 +12,7 @@ Any failure is logged and skipped; the function always returns a list.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 import re
@@ -20,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 import feedparser
 import requests
@@ -44,7 +45,91 @@ PUBLICATION_FEEDS = [
     ("MIT News", "https://news.mit.edu/rss/topic/engineering"),
     ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index"),
     ("The Verge", "https://www.theverge.com/rss/index.xml"),
+    # India-focused tech, startup and education coverage keeps the feed
+    # relevant to students in Pune rather than only to a global audience.
+    ("Analytics India Magazine", "https://analyticsindiamag.com/feed/"),
+    ("Inc42", "https://inc42.com/feed/"),
+    ("YourStory", "https://yourstory.com/feed"),
+    ("Indian Express Education", "https://indianexpress.com/section/education/feed/"),
 ]
+
+# A second Google News query, restricted to stories that matter to engineering
+# students: skills, internships, placements, research and campus innovation.
+STUDENT_NEWS_QUERY = (
+    '"engineering students" India '
+    '(internship OR placement OR hackathon OR "artificial intelligence" OR skills)'
+)
+
+# Positive signals for a student audience. These are deliberately broad: a
+# story only needs one or two to qualify, and neutral stories are never dropped.
+STUDENT_SIGNALS = (
+    "student",
+    "students",
+    "college",
+    "campus",
+    "university",
+    "internship",
+    "placement",
+    "recruit",
+    "hiring",
+    "scholarship",
+    "fellowship",
+    "research",
+    "paper",
+    "open source",
+    "hackathon",
+    "competition",
+    "workshop",
+    "course",
+    "certification",
+    "skill",
+    "career",
+    "job",
+    "india",
+    "pune",
+    "iit",
+    "nit",
+    "engineering",
+    "developer",
+    "programming",
+    "software",
+    "artificial intelligence",
+    "machine learning",
+    "deep learning",
+    "data science",
+    "semiconductor",
+    "chip",
+    "robotics",
+    "cybersecurity",
+    "cloud",
+    "startup",
+)
+
+# Noise that should never lead a student briefing.
+NOISE_TERMS = (
+    "celebrity",
+    "bollywood",
+    "box office",
+    "movie review",
+    "film review",
+    "cricket score",
+    "ipl ",
+    "astrology",
+    "horoscope",
+    "recipe",
+    "fashion",
+    "beauty",
+    "crime",
+    "murder",
+    "rape",
+    "accident",
+    "election result",
+    "party manifesto",
+    "stock market",
+    "share price",
+    "gold rate",
+    "weather update",
+)
 
 SESSION = requests.Session()
 SESSION.headers.update(
@@ -191,6 +276,108 @@ def parse_date(date_string: str) -> str | None:
         return None
 
 
+TRACKING_PARAMS = {
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "fbclid",
+    "gclid",
+    "mc_cid",
+    "mc_eid",
+    "ref",
+    "referrer",
+    "source",
+    "cmpid",
+    "ocid",
+    "at_medium",
+    "at_campaign",
+}
+
+
+def canonical_news_key(link: str = "", title: str = "") -> str:
+    """Stable identity for an article across feeds, days and tracking links."""
+    link = (link or "").strip()
+    if link:
+        try:
+            parsed = urlparse(link)
+            query = [
+                (key, value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                if key.lower() not in TRACKING_PARAMS
+            ]
+            cleaned = urlunparse(
+                (
+                    parsed.scheme.lower(),
+                    parsed.netloc.lower(),
+                    parsed.path.rstrip("/"),
+                    "",
+                    urlencode(query),
+                    "",
+                )
+            )
+            seed = cleaned
+        except ValueError:
+            seed = link
+    else:
+        seed = re.sub(r"\W+", " ", (title or "").lower()).strip()[:200]
+    return hashlib.sha1(seed.encode("utf-8", "ignore")).hexdigest()[:20]
+
+
+def _age_days(article: dict) -> float | None:
+    published = article.get("published_at")
+    if not published:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(published))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - moment).total_seconds() / 86400
+
+
+def student_relevance(article: dict, branch: str = "") -> float:
+    """Score how useful a story is to an engineering student.
+
+    Neutral stories keep a score of zero and are not removed. A story is only
+    rejected when it contains clear noise and no positive signal at all, so a
+    quiet day still produces a usable feed.
+    """
+    text = " ".join(
+        str(article.get(field) or "")
+        for field in ("title", "description", "summary", "content")
+    ).lower()
+    if not text.strip():
+        return 0.0
+
+    positives = sum(1 for term in STUDENT_SIGNALS if term in text)
+    negatives = sum(1 for term in NOISE_TERMS if term in text)
+    branch_hit = bool(branch and _matches_branch(article, branch))
+
+    score = min(positives, 6) * 1.0
+    if branch_hit:
+        score += 2.0
+    if "india" in text or "pune" in text:
+        score += 0.8
+    if negatives and not positives and not branch_hit:
+        return -1.0
+    score -= min(negatives, 3) * 0.7
+    return score
+
+
+def _is_noise(article: dict, branch: str = "") -> bool:
+    """True only for clearly off-topic stories with no student signal."""
+    text = f"{article.get('title', '')} {article.get('description', '')}".lower()
+    if not any(term in text for term in NOISE_TERMS):
+        return False
+    if any(term in text for term in STUDENT_SIGNALS):
+        return False
+    return not _matches_branch(article, branch)
+
+
 def _jittered_delay(seconds: float) -> float:
     """Add small jitter so concurrent workers do not retry in lockstep."""
     return max(0.0, seconds) * random.uniform(0.75, 1.25)
@@ -321,16 +508,18 @@ def _build_query(topics: list[str]) -> str:
 
 
 def _dedupe(articles: list[dict]) -> list[dict]:
-    seen_links: set[str] = set()
+    seen_keys: set[str] = set()
     seen_titles: set[str] = set()
     unique = []
     for article in articles:
         link = (article.get("link") or "").strip()
         title_key = re.sub(r"\W+", "", (article.get("title") or "").lower())[:80]
-        if not link or link in seen_links or title_key in seen_titles:
+        key = canonical_news_key(link, article.get("title", ""))
+        if not link or key in seen_keys or title_key in seen_titles:
             continue
-        seen_links.add(link)
+        seen_keys.add(key)
         seen_titles.add(title_key)
+        article["item_key"] = key
         unique.append(article)
     return unique
 
@@ -365,7 +554,11 @@ def _recency(article: dict) -> float:
 
 
 def _rank(article: dict, branch: str) -> float:
-    """Prefer recent stories that actually include a summary, not bare headlines."""
+    """Prefer recent, substantive and student-relevant stories.
+
+    Ranking is deliberately additive so a genuinely fresh story still surfaces
+    on a quiet day, while an old or noisy item cannot outrank a useful one.
+    """
     score = _recency(article)
     detail = _substance(article)
     if detail > 100:
@@ -374,6 +567,13 @@ def _rank(article: dict, branch: str) -> float:
         score += 1.0
     if _matches_branch(article, branch):
         score += 0.5
+    score += student_relevance(article, branch) * 0.35
+    age = _age_days(article)
+    if age is not None:
+        if age > Config.NEWS_MAX_AGE_DAYS:
+            score -= 8.0
+        elif age > 3:
+            score -= min((age - 3) * 0.8, 3.0)
     return score
 
 
@@ -432,17 +632,32 @@ def fetch_news(branch: str = "Computer Science", limit: int = DEFAULT_LIMIT) -> 
     )
     collected.extend(google_articles)
 
-    # Tier 2: Bing News.
+    # Tier 2: a student-specific Google News query (skills, internships,
+    # placements, hackathons, research). These items still go through the same
+    # relevance and branch ranking below.
+    student_articles, student_status = _fetch_rss_status(
+        GOOGLE_NEWS_URL.format(query=quote(STUDENT_NEWS_QUERY, safe="")),
+        "Google News (student)",
+    )
+    collected.extend(student_articles)
+
+    # Tier 3: Bing News.
     bing_articles, bing_status = _fetch_rss_status(
         BING_NEWS_URL.format(query=encoded), "Bing News"
     )
     collected.extend(bing_articles)
 
-    # Tier 3: curated publication feeds — these carry real summaries, so always
+    # Tier 4: curated publication feeds — these carry real summaries, so always
     # pull them; ranking below decides what reaches the top of the feed.
     collected.extend(fetch_publication_feeds(per_feed=max(6, limit * 2)))
 
     collected = _dedupe(collected)
+
+    # Drop clear noise (celebrity, crime, stock tips) but keep neutral stories.
+    collected = [
+        item for item in collected
+        if not _is_noise(item, branch_name)
+    ]
 
     # Keep branch-relevant stories, but never render an empty feed in a niche branch.
     relevant = [item for item in collected if _matches_branch(item, branch_name)]
@@ -450,17 +665,35 @@ def fetch_news(branch: str = "Computer Science", limit: int = DEFAULT_LIMIT) -> 
     others = [item for item in collected if id(item) not in relevant_ids]
     pool = relevant + others
 
-    # Rank by recency + real summary text; slice after ranking.
+    # Rank by recency + real summary text + student usefulness; slice after ranking.
     pool.sort(key=lambda item: _rank(item, branch_name), reverse=True)
+
+    # Do not lead with stale stories. Undated items are kept but ranked lower.
+    fresh_pool = [
+        item for item in pool
+        if (_age_days(item) is None or _age_days(item) <= Config.NEWS_MAX_AGE_DAYS)
+    ]
+    if len(fresh_pool) >= 3:
+        pool = fresh_pool
 
     for article in pool:
         article["branch"] = branch_name
         article["fallback"] = False
+        article["item_key"] = canonical_news_key(
+            article.get("link", ""), article.get("title", "")
+        )
+        article["student_score"] = round(
+            student_relevance(article, branch_name), 2
+        )
 
     return {
         "articles": _with_fallback(pool[: max(limit, 3)], branch_name, limit),
-        "throttled": "throttled" in (google_status, bing_status),
-        "source_status": {"google": google_status, "bing": bing_status},
+        "throttled": "throttled" in (google_status, student_status, bing_status),
+        "source_status": {
+            "google": google_status,
+            "google_student": student_status,
+            "bing": bing_status,
+        },
         "branch": branch_name,
     }
 

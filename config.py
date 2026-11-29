@@ -159,6 +159,19 @@ class Config:
     AI_CACHE_MINUTES = _env_int("AI_CACHE_MINUTES", 60 * 24 * 7)
     BRIEFING_CACHE_MINUTES = _env_int("BRIEFING_CACHE_MINUTES", 60 * 6)
 
+    # Live events (hackathons, workshops, meetups) ------------------------
+    EVENTS_CACHE_MINUTES = _env_int("EVENTS_CACHE_MINUTES", 180)
+    EVENT_REQUEST_TIMEOUT = _env_int("EVENT_REQUEST_TIMEOUT", 9)
+    MAX_EVENTS = _env_int("MAX_EVENTS", 60)
+
+    # News freshness ------------------------------------------------------
+    # Stories older than this are not shown even if we have not seen them.
+    NEWS_MAX_AGE_DAYS = _env_int("NEWS_MAX_AGE_DAYS", 7)
+    # Keep the "already shown" history for this many days.
+    NEWS_SEEN_DAYS = _env_int("NEWS_SEEN_DAYS", 30)
+    # How many genuinely new stories a daily feed should try to show.
+    NEWS_MIN_FRESH = _env_int("NEWS_MIN_FRESH", 6)
+
     # Feeds ---------------------------------------------------------------
     REQUEST_TIMEOUT = _env_int("REQUEST_TIMEOUT", 12)
     # One bounded retry is enough for transient 429/5xx responses. Serverless

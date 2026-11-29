@@ -919,34 +919,20 @@ OPPORTUNITY_SEEDS = [
 
 
 def seed_opportunities() -> int:
-    """Insert curated opportunities and roll expired deadlines forward."""
-    init_db_needed = count_opportunities()
-    if init_db_needed:
-        # Roll expired recurring deadlines so the radar never goes stale.
-        for item in list_opportunities():
-            try:
-                recurrence = int(item.get("recurrence_days") or 0)
-            except (TypeError, ValueError):
-                recurrence = 0
-            deadline = item.get("deadline") or ""
-            if not recurrence or not deadline or deadline >= today().isoformat():
-                continue
-            cursor = datetime.fromisoformat(deadline).date()
-            while cursor < today():
-                cursor += timedelta(days=recurrence)
-            item["deadline"] = cursor.isoformat()
-            if item.get("starts_at"):
-                item["starts_at"] = (cursor + timedelta(days=2)).isoformat()
-            upsert_opportunity(item)
+    """Insert evergreen curated opportunities.
+
+    Live hackathons and events now come from verified sources in
+    ``event_fetcher.py``. The curated list is a directory of genuinely
+    evergreen programs (open-source internships, practice platforms, rolling
+    contests) and is only used when every live source is unavailable. It never
+    invents a deadline: the old relative ``days`` offsets are intentionally
+    ignored so a student is never shown a fabricated date.
+    """
+    if count_opportunities():
         return 0
 
     created = 0
     for raw in OPPORTUNITY_SEEDS:
-        days = raw.get("days")
-        deadline = _iso(days) if days is not None else ""
-        starts = (
-            (today() + timedelta(days=days + 2)).isoformat() if days is not None else ""
-        )
         upsert_opportunity(
             {
                 "id": raw["id"],
@@ -957,11 +943,16 @@ def seed_opportunities() -> int:
                 "track": raw["track"],
                 "mode": raw["mode"],
                 "location": raw["location"],
-                "deadline": deadline,
-                "starts_at": starts,
+                "deadline": "",
+                "starts_at": "",
+                "ends_at": "",
+                "date_label": "Evergreen",
                 "prize": raw["prize"],
                 "perks": raw["perks"],
                 "url": raw["url"],
+                "source_url": raw["url"],
+                "poster_url": "",
+                "verified": 0,
                 "tags": raw["tags"],
                 "recurrence_days": raw["recurrence_days"],
                 "source": "curated",
