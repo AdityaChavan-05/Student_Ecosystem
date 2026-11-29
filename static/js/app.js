@@ -4,6 +4,137 @@
    STUDENT ECOSYSTEM — BOOT & WIRING
    ========================================================================== */
 
+let authMode = "login";
+
+function applyAuth(data) {
+  state.authenticated = Boolean(data?.authenticated);
+  state.user = data?.user || null;
+  state.csrfToken = data?.csrf_token || state.csrfToken;
+  if (data?.password_min_length) {
+    state.passwordMinLength = data.password_min_length;
+  }
+  updateProfileUI();
+  updateAccountUI();
+}
+
+function updateAccountUI() {
+  const email = state.user?.email || "Not signed in";
+  const sidebarEmail = $("#account-email");
+  if (sidebarEmail) sidebarEmail.textContent = email;
+  const settingsEmail = $("#settings-account-email");
+  if (settingsEmail) settingsEmail.textContent = email;
+  const gmailAccount = $("#settings-gmail-account");
+  if (gmailAccount) {
+    gmailAccount.textContent = state.gmailConnected
+      ? state.gmailAccountEmail || "Connected"
+      : "Not connected";
+  }
+}
+
+function showAuthGate() {
+  resetUserData();
+  state.authenticated = false;
+  state.user = null;
+  updateProfileUI();
+  updateAccountUI();
+  const gate = $("#auth-gate");
+  if (gate) gate.hidden = false;
+  const shell = $(".app-shell");
+  if (shell) shell.setAttribute("aria-hidden", "true");
+  document.body.classList.add("auth-open");
+}
+
+function hideAuthGate() {
+  const gate = $("#auth-gate");
+  if (gate) gate.hidden = true;
+  const shell = $(".app-shell");
+  if (shell) shell.removeAttribute("aria-hidden");
+  document.body.classList.remove("auth-open");
+}
+
+function setAuthMode(mode) {
+  authMode = mode === "signup" ? "signup" : "login";
+  const signup = authMode === "signup";
+  const loginTab = $("#auth-tab-login");
+  const signupTab = $("#auth-tab-signup");
+  if (loginTab) {
+    loginTab.classList.toggle("active", !signup);
+    loginTab.setAttribute("aria-selected", String(!signup));
+  }
+  if (signupTab) {
+    signupTab.classList.toggle("active", signup);
+    signupTab.setAttribute("aria-selected", String(signup));
+  }
+  const nameField = $("#auth-name-field");
+  if (nameField) nameField.hidden = !signup;
+  const submit = $("#auth-submit");
+  if (submit) submit.textContent = signup ? "Create account" : "Sign in";
+  const password = $("#auth-password");
+  if (password) password.autocomplete = signup ? "new-password" : "current-password";
+  const error = $("#auth-error");
+  if (error) {
+    error.hidden = true;
+    error.textContent = "";
+  }
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  const submit = $("#auth-submit");
+  const error = $("#auth-error");
+  const email = ($("#auth-email")?.value || "").trim();
+  const password = $("#auth-password")?.value || "";
+  const name = ($("#auth-name")?.value || "").trim();
+
+  if (error) {
+    error.hidden = true;
+    error.textContent = "";
+  }
+  if (submit) submit.disabled = true;
+
+  try {
+    // Refresh the anonymous CSRF token after a logout or an expired session.
+    const session = await api("/api/auth/me");
+    state.csrfToken = session.csrf_token || state.csrfToken;
+    const body = authMode === "signup" ? { email, password, name } : { email, password };
+    const data = await api(
+      authMode === "signup" ? "/api/auth/signup" : "/api/auth/login",
+      { method: "POST", body }
+    );
+    resetUserData();
+    applyAuth({
+      authenticated: true,
+      user: data.user,
+      csrf_token: data.csrf_token,
+      password_min_length: data.password_min_length,
+    });
+    hideAuthGate();
+    await loadWorkspace();
+    toast(
+      authMode === "signup" ? "Your workspace is ready." : "Welcome back.",
+      { title: "Signed in" }
+    );
+  } catch (requestError) {
+    if (error) {
+      error.textContent = requestError.message || "Unable to sign in.";
+      error.hidden = false;
+    }
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+}
+
+async function handleLogout() {
+  try {
+    const data = await api("/api/auth/logout", { method: "POST" });
+    state.csrfToken = data.csrf_token || state.csrfToken;
+  } catch {
+    /* Clear the local workspace even if the server call fails. */
+  }
+  window.location.hash = "";
+  showAuthGate();
+}
+
 async function boot() {
   initTheme();
   initViewModes();
@@ -11,8 +142,27 @@ async function boot() {
   initGlobalShortcuts();
   bindInterface();
   updateProfileUI();
-  updateBadges();
+  updateAccountUI();
 
+  try {
+    const me = await api("/api/auth/me");
+    applyAuth(me);
+  } catch (error) {
+    console.error("Session check failed:", error);
+    showAuthGate();
+    return;
+  }
+
+  if (!state.authenticated) {
+    showAuthGate();
+    return;
+  }
+
+  hideAuthGate();
+  await loadWorkspace();
+}
+
+async function loadWorkspace() {
   try {
     const data = await api("/api/bootstrap");
     state.profile = data.profile || state.profile;
@@ -92,6 +242,21 @@ function bindInterface() {
     element.addEventListener("click", () => navigate("settings"));
   });
 
+  /* Account -------------------------------------------------------------- */
+  $("#auth-form")?.addEventListener("submit", handleAuthSubmit);
+  $$("[data-action='auth-mode']").forEach((button) => {
+    button.addEventListener("click", () => setAuthMode(button.dataset.mode));
+  });
+  $("#logout-btn")?.addEventListener("click", handleLogout);
+  $("#settings-logout")?.addEventListener("click", () => {
+    confirmAction({
+      title: "Sign out?",
+      message: "Your saved workspace stays on this server and will be here when you sign back in.",
+      confirmLabel: "Sign out",
+      onConfirm: handleLogout,
+    });
+  });
+
   /* Palette -------------------------------------------------------------- */
   $("#search-trigger")?.addEventListener("click", openPalette);
   $("#palette-close")?.addEventListener("click", closePalette);
@@ -138,7 +303,7 @@ function bindInterface() {
     const trigger = event.target.closest("[data-action]");
     if (!trigger) return;
     const action = trigger.dataset.action;
-    if (!action) return;
+    if (!action || action.startsWith("auth-")) return;
     event.preventDefault();
     handleAction(action, trigger.dataset, trigger).catch((error) => {
       console.error("Action failed:", action, error);
@@ -267,6 +432,8 @@ $("#gmail-disconnect")?.addEventListener("click", () => {
     onConfirm: async () => {
       await api("/api/gmail/disconnect", { method: "POST" });
       state.gmailConnected = false;
+      state.gmailAccountEmail = "";
+      updateAccountUI();
       state.loaded.gmailInbox = false;
       if (state.currentSummary?.source === "gmail") state.currentSummary = null;
       await checkGmailConnection();

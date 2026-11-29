@@ -24,11 +24,62 @@ os.environ["GEMINI_API_KEY"] = ""
 import app as application  # noqa: E402  (must follow env setup)
 
 
+class AuthClient:
+    """Flask test client that keeps one signed-in user and sends CSRF tokens."""
+
+    def __init__(self, raw_client, csrf_token, user_id):
+        self.raw = raw_client
+        self.csrf_token = csrf_token
+        self.user_id = user_id
+
+    def _secure(self, kwargs):
+        headers = dict(kwargs.get("headers") or {})
+        if "X-CSRF-Token" not in headers:
+            headers["X-CSRF-Token"] = self.csrf_token
+        kwargs["headers"] = headers
+        return kwargs
+
+    def get(self, *args, **kwargs):
+        return self.raw.get(*args, **kwargs)
+
+    def post(self, *args, **kwargs):
+        return self.raw.post(*args, **self._secure(kwargs))
+
+    def patch(self, *args, **kwargs):
+        return self.raw.patch(*args, **self._secure(kwargs))
+
+    def put(self, *args, **kwargs):
+        return self.raw.put(*args, **self._secure(kwargs))
+
+    def delete(self, *args, **kwargs):
+        return self.raw.delete(*args, **self._secure(kwargs))
+
+    def open(self, *args, **kwargs):
+        method = kwargs.get("method", "GET")
+        if str(method).upper() not in {"GET", "HEAD", "OPTIONS"}:
+            kwargs = self._secure(kwargs)
+        return self.raw.open(*args, **kwargs)
+
+    def session_transaction(self, *args, **kwargs):
+        return self.raw.session_transaction(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+
 @pytest.fixture(scope="module")
 def client():
     application.app.config.update(TESTING=True)
-    with application.app.test_client() as test_client:
-        yield test_client
+    user = application.create_user(
+        "suite@example.com", "TestPass123!", "MIT-WPU Student"
+    )
+    with application.app.test_client() as raw_client:
+        with raw_client.session_transaction() as session:
+            session.clear()
+            session.permanent = True
+            session["user_id"] = user["id"]
+        identity = raw_client.get("/api/auth/me").get_json()
+        yield AuthClient(raw_client, identity["csrf_token"], user["id"])
 
 
 NOTICE = (
@@ -39,6 +90,20 @@ NOTICE = (
     "hall ticket. Carry your ID card and a printed hall ticket to every "
     "examination. Contact the examination cell for assistance."
 )
+
+
+def make_signed_in_client(email, password="StrongPass123!", name="Test Student"):
+    """Sign up a fresh account and return a CSRF-aware test client for it."""
+    raw = application.app.test_client()
+    identity = raw.get("/api/auth/me").get_json()
+    response = raw.post(
+        "/api/auth/signup",
+        headers={"X-CSRF-Token": identity["csrf_token"]},
+        json={"email": email, "password": password, "name": name},
+    )
+    assert response.status_code == 201, response.get_json()
+    data = response.get_json()
+    return AuthClient(raw, data["csrf_token"], data["user"]["id"])
 
 
 # ---------------------------------------------------------------------------
@@ -69,10 +134,119 @@ def test_bootstrap(client):
     assert "tasks_open" in data["stats"]
 
 
+def test_private_api_requires_sign_in():
+    anonymous = application.app.test_client()
+    assert anonymous.get("/api/health").status_code == 200
+    identity = anonymous.get("/api/auth/me").get_json()
+    assert identity["authenticated"] is False
+    assert identity["user"] is None
+    assert identity["csrf_token"]
+    assert anonymous.get("/api/bootstrap").status_code == 401
+    assert anonymous.get("/api/tasks").status_code == 401
+    gmail_status = anonymous.get("/api/gmail/status").get_json()
+    assert gmail_status["requires_sign_in"] is True
+    assert not any("token" in key for key in gmail_status)
+
+
+def test_signup_login_and_logout_use_server_side_sessions():
+    signed = make_signed_in_client("auth-flow@example.com", name="Auth Flow")
+    assert signed.get("/api/bootstrap").status_code == 200
+    with signed.session_transaction() as session:
+        assert session["user_id"] == signed.user_id
+        assert "password" not in session
+
+    signed.post("/api/auth/logout")
+    assert signed.get("/api/bootstrap").status_code == 401
+
+    anonymous = application.app.test_client()
+    csrf = anonymous.get("/api/auth/me").get_json()["csrf_token"]
+    wrong = anonymous.post(
+        "/api/auth/login",
+        headers={"X-CSRF-Token": csrf},
+        json={"email": "auth-flow@example.com", "password": "wrong-password"},
+    )
+    assert wrong.status_code == 401
+
+    correct = anonymous.post(
+        "/api/auth/login",
+        headers={"X-CSRF-Token": csrf},
+        json={"email": "auth-flow@example.com", "password": "StrongPass123!"},
+    )
+    assert correct.status_code == 200
+    user = correct.get_json()["user"]
+    assert set(user) == {"id", "email", "created_at", "last_login_at"}
+    assert "password_hash" not in user
+
+
+def test_unsafe_api_requires_csrf_token():
+    signed = make_signed_in_client("csrf-check@example.com")
+    raw = signed.raw
+    response = raw.post("/api/tasks", json={"title": "No CSRF token"})
+    assert response.status_code == 403
+    assert "error" in response.get_json()
+
+
+def test_each_account_has_private_workspace_data():
+    first = make_signed_in_client("isolation-a@example.com", name="First Student")
+    second = make_signed_in_client("isolation-b@example.com", name="Second Student")
+
+    task = first.post("/api/tasks", json={"title": "Private task"}).get_json()["task"]
+    assert second.get("/api/tasks").get_json()["count"] == 0
+    assert second.patch(f"/api/tasks/{task['id']}", json={"status": "done"}).status_code == 404
+
+    first.patch("/api/profile", json={"name": "First Student"})
+    second.patch("/api/profile", json={"name": "Second Student"})
+    assert first.get("/api/profile").get_json()["profile"]["name"] == "First Student"
+    assert first.get("/api/profile").get_json()["profile"]["email"] == "isolation-a@example.com"
+    assert second.get("/api/profile").get_json()["profile"]["email"] == "isolation-b@example.com"
+
+    bookmark = {"item_key": "opportunity:shared-id", "type": "opportunity", "title": "Saved item"}
+    assert first.post("/api/bookmarks", json=bookmark).get_json()["saved"] is True
+    assert second.get("/api/bookmarks").get_json()["count"] == 0
+    assert second.post("/api/bookmarks", json=bookmark).get_json()["saved"] is True
+    first_bookmark_id = first.get("/api/bookmarks").get_json()["bookmarks"][0]["id"]
+    first.delete(f"/api/bookmarks/{first_bookmark_id}")
+    assert second.get("/api/bookmarks").get_json()["count"] == 1
+
+    resource = first.post(
+        "/api/vault",
+        json={"title": "Private notes", "subject": "Exam prep"},
+    ).get_json()["resource"]
+    assert all(item["id"] != resource["id"] for item in second.get("/api/vault").get_json()["resources"])
+    assert second.delete(f"/api/vault/{resource['id']}").status_code == 404
+
+    summary = first.post("/api/summarize", json={"text": NOTICE}).get_json()["summary"]
+    assert second.get("/api/summaries").get_json()["count"] == 0
+    assert second.delete(f"/api/summaries/{summary['id']}").status_code == 404
+
+
+def test_gmail_tokens_are_encrypted_and_isolated_per_user():
+    first = make_signed_in_client("gmail-a@example.com")
+    second = make_signed_in_client("gmail-b@example.com")
+    token_json = json.dumps(
+        {
+            "token": "secret-access-token",
+            "refresh_token": "secret-refresh-token",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_id": "host-client",
+            "client_secret": "host-secret",
+            "scopes": application.GMAIL_SCOPES,
+        }
+    )
+    encrypted = application._encrypt_gmail_token(token_json)
+    assert "secret-access-token" not in encrypted
+    application.save_gmail_token(first.user_id, encrypted)
+
+    assert application.get_gmail_token(first.user_id) == encrypted
+    assert application.get_gmail_token(second.user_id) is None
+    application.delete_gmail_token(first.user_id)
+    assert application.get_gmail_token(first.user_id) is None
+
+
 def test_settings_keep_scalar_values_as_strings(client):
-    application.update_settings({"name": "123"})
-    assert application.get_settings()["name"] == "123"
-    application.update_settings({"name": "MIT-WPU Student"})
+    application.update_settings(client.user_id, {"name": "123"})
+    assert application.get_settings(client.user_id)["name"] == "123"
+    application.update_settings(client.user_id, {"name": "MIT-WPU Student"})
 
 
 def test_gmail_oauth_requires_stable_secret(client, monkeypatch):
@@ -88,7 +262,11 @@ def test_gmail_showcase_is_off_unless_host_opts_in(client, monkeypatch):
     monkeypatch.setattr(application.Config, "SECRET_KEY_CONFIGURED", True)
 
     status = client.get("/api/gmail/status").get_json()
-    assert status == {"connected": False, "enabled": False, "configured": False}
+    assert status["connected"] is False
+    assert status["enabled"] is False
+    assert status["configured"] is False
+    assert status["requires_sign_in"] is False
+    assert "token" not in status
     assert client.get("/auth/google").status_code == 503
     # The old bulk-scanning workflow is no longer available.
     assert client.post("/api/gmail/analyse").status_code == 410
@@ -124,22 +302,21 @@ def test_gmail_recent_window_and_selected_id_validation(client):
     assert client.post("/api/gmail/messages/bad%20id!/summarize").status_code == 400
 
 
-def test_gmail_disconnect_revokes_and_deletes_saved_token(client, monkeypatch, tmp_path):
-    token_file = tmp_path / "gmail-token.json"
-    token_file.write_text(
-        json.dumps(
-            {
-                "token": "fake-access-token",
-                "refresh_token": "fake-refresh-token",
-                "token_uri": "https://oauth2.googleapis.com/token",
-                "client_id": "fake-client",
-                "client_secret": "fake-secret",
-                "scopes": application.GMAIL_SCOPES,
-            }
-        ),
-        encoding="utf-8",
+def test_gmail_disconnect_revokes_and_deletes_saved_token(client, monkeypatch):
+    token_json = json.dumps(
+        {
+            "token": "fake-access-token",
+            "refresh_token": "fake-refresh-token",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "client_id": "fake-client",
+            "client_secret": "fake-secret",
+            "scopes": application.GMAIL_SCOPES,
+        }
     )
-    monkeypatch.setattr(application.Config, "GMAIL_TOKEN_FILE", str(token_file))
+    application.save_gmail_token(
+        client.user_id, application._encrypt_gmail_token(token_json)
+    )
+    assert application.get_gmail_token(client.user_id)
 
     class RevokedResponse:
         status_code = 200
@@ -150,15 +327,17 @@ def test_gmail_disconnect_revokes_and_deletes_saved_token(client, monkeypatch, t
     with client.session_transaction() as session:
         session["oauth_state"] = "state-to-clear"
         session["oauth_code_verifier"] = "verifier-to-clear"
+        session["oauth_user_id"] = client.user_id
 
     response = client.post("/api/gmail/disconnect")
 
     assert response.status_code == 200
     assert response.get_json()["revoked"] is True
-    assert not token_file.exists()
+    assert application.get_gmail_token(client.user_id) is None
     with client.session_transaction() as session:
         assert "oauth_state" not in session
         assert "oauth_code_verifier" not in session
+        assert "oauth_user_id" not in session
 
 
 def test_vercel_builds_include_static_assets():
@@ -220,6 +399,32 @@ def test_ui_hides_provider_and_raw_api_payloads():
     assert 'id="i-grid"' in template and 'id="i-list"' in template
     assert "newsViewMode" in scripts and "oppViewMode" in scripts
     assert "news-grid.is-list" in (root / "static" / "css" / "app.css").read_text(encoding="utf-8")
+
+
+def test_auth_gate_and_csrf_client_do_not_store_credentials():
+    root = Path(__file__).resolve().parents[1]
+    template = (root / "templates" / "index.html").read_text(encoding="utf-8")
+    scripts = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((root / "static" / "js").glob("*.js"))
+    )
+
+    for marker in (
+        'id="auth-gate"',
+        'id="auth-form"',
+        'id="auth-tab-signup"',
+        'id="logout-btn"',
+        'id="settings-account-email"',
+        'id="settings-gmail-account"',
+    ):
+        assert marker in template, marker
+    assert 'body class="auth-open"' in template
+    assert "X-CSRF-Token" in scripts
+    assert "/api/auth/me" in scripts
+
+    lowered = scripts.lower()
+    for secret in ("gmail_token", "access_token", "refresh_token", "password_hash"):
+        assert secret not in lowered, secret
 
 
 def test_profile_round_trip(client):
@@ -1155,14 +1360,14 @@ def test_news_skips_stories_seen_on_an_earlier_day(monkeypatch):
     monkeypatch.setattr(
         application,
         "get_news_seen",
-        lambda keys: {"old-chip-story": {"first_seen_date": "2000-01-01"}},
+        lambda keys, user_id="": {"old-chip-story": {"first_seen_date": "2000-01-01"}},
     )
     monkeypatch.setattr(
         application,
         "record_news_seen",
-        lambda items: recorded.extend(items) or len(items),
+        lambda items, user_id="": recorded.extend(items) or len(items),
     )
-    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(application, "prune_news_seen", lambda days, user_id="": 0)
     monkeypatch.setattr(
         application,
         "summarize_news_batch",
@@ -1216,9 +1421,9 @@ def test_news_cache_from_an_earlier_day_is_rebuilt(monkeypatch):
     monkeypatch.setattr(application, "get_cached_value", fake_get)
     monkeypatch.setattr(application, "set_cached_value", lambda key, value, **kwargs: True)
     monkeypatch.setattr(application, "fetch_news", fake_fetch)
-    monkeypatch.setattr(application, "get_news_seen", lambda keys: {})
-    monkeypatch.setattr(application, "record_news_seen", lambda items: len(items))
-    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(application, "get_news_seen", lambda keys, user_id="": {})
+    monkeypatch.setattr(application, "record_news_seen", lambda items, user_id="": len(items))
+    monkeypatch.setattr(application, "prune_news_seen", lambda days, user_id="": 0)
     monkeypatch.setattr(
         application,
         "summarize_news_batch",
@@ -1319,9 +1524,9 @@ def test_news_entry_extracts_real_image_and_iso_date():
 def test_news_api_keeps_publisher_image_and_category(monkeypatch):
     monkeypatch.setattr(application, "get_cached_value", lambda key, **kwargs: None)
     monkeypatch.setattr(application, "set_cached_value", lambda key, value, **kwargs: True)
-    monkeypatch.setattr(application, "get_news_seen", lambda keys: {})
-    monkeypatch.setattr(application, "record_news_seen", lambda items: len(items))
-    monkeypatch.setattr(application, "prune_news_seen", lambda days: 0)
+    monkeypatch.setattr(application, "get_news_seen", lambda keys, user_id="": {})
+    monkeypatch.setattr(application, "record_news_seen", lambda items, user_id="": len(items))
+    monkeypatch.setattr(application, "prune_news_seen", lambda days, user_id="": 0)
     monkeypatch.setattr(
         application,
         "fetch_news",

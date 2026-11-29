@@ -576,22 +576,29 @@ async function checkGmailConnection() {
   try {
     const data = await api("/api/gmail/status");
     const enabled = data.enabled !== false && data.configured !== false;
+    const signedIn = data.requires_sign_in === false;
     if (status) {
-      status.textContent = data.connected
-        ? "Gmail connected"
-        : enabled
-          ? "Gmail is not connected yet"
-          : "Gmail showcase is not configured on this server";
+      status.textContent = !signedIn
+        ? "Sign in to connect Gmail"
+        : data.connected
+          ? `Gmail connected${data.account_email ? ` as ${data.account_email}` : ""}`
+          : enabled
+            ? "Gmail is not connected yet"
+            : "Gmail showcase is not configured on this server";
     }
-    if (connect) connect.hidden = Boolean(data.connected) || !enabled;
+    if (connect) connect.hidden = Boolean(data.connected) || !enabled || !signedIn;
     if (disconnect) disconnect.hidden = !data.connected;
     state.gmailConnected = Boolean(data.connected);
+    state.gmailAccountEmail = data.account_email || "";
+    if (typeof updateAccountUI === "function") updateAccountUI();
     return state.gmailConnected;
   } catch {
     if (status) status.textContent = "Gmail connection status is unavailable";
     if (connect) connect.hidden = true;
     if (disconnect) disconnect.hidden = true;
     state.gmailConnected = false;
+    state.gmailAccountEmail = "";
+    if (typeof updateAccountUI === "function") updateAccountUI();
     return false;
   }
 }

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=10">
+  <link rel="stylesheet" href="/static/css/app.css?v=11">
   <script>
     try {
       var savedTheme = localStorage.getItem("se-theme");
@@ -20,7 +20,7 @@
     } catch (e) {}
   </script>
 </head>
-<body>
+<body class="auth-open">
   <!-- Icon sprite -->
   <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></symbol>
@@ -83,6 +83,33 @@
     <div class="ambient-grid"></div>
   </div>
 
+  <!-- Sign-in gate -->
+  <div class="auth-gate" id="auth-gate">
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="auth-brand">
+        <span class="auth-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M16 3 4.5 9.5v13L16 29l11.5-6.5v-13L16 3Z" stroke="currentColor" stroke-width="2.2"/><path d="M10.5 16.5 15 21l7-8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span><strong>Student Ecosystem</strong><small>MIT-WPU · Pune</small></span>
+      </div>
+      <span class="eyebrow">YOUR PRIVATE WORKSPACE</span>
+      <h2 id="auth-title">Welcome back</h2>
+      <p class="auth-copy">Sign in to keep your tasks, summaries, bookmarks and connected Gmail account separate from every other student.</p>
+      <div class="auth-tabs" role="tablist" aria-label="Account access">
+        <button class="auth-tab active" id="auth-tab-login" type="button" role="tab" aria-selected="true" data-action="auth-mode" data-mode="login">Sign in</button>
+        <button class="auth-tab" id="auth-tab-signup" type="button" role="tab" aria-selected="false" data-action="auth-mode" data-mode="signup">Create account</button>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <label class="field" id="auth-name-field" hidden><span>Your name</span><input id="auth-name" type="text" autocomplete="name" placeholder="Your name" maxlength="80"></label>
+        <label class="field"><span>Email</span><input id="auth-email" type="email" autocomplete="email" placeholder="you@example.com" required></label>
+        <label class="field"><span>Password</span><input id="auth-password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required></label>
+        <p class="auth-error" id="auth-error" role="alert" hidden></p>
+        <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">Sign in</button>
+      </form>
+      <p class="auth-foot">Passwords are hashed on the server. Gmail tokens are encrypted and never stored in this browser.</p>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Sidebar -->
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
@@ -122,6 +149,10 @@
           </span>
           <svg class="icon"><use href="#i-chevron-right"/></svg>
         </button>
+        <div class="account-strip">
+          <span id="account-email">Not signed in</span>
+          <button id="logout-btn" class="text-link" type="button">Sign out</button>
+        </div>
         <div class="ai-status" id="ai-status-pill">
           <span class="status-dot"></span>
           <span id="ai-status-text">Smart summaries on</span>
@@ -553,6 +584,15 @@
 
           <div class="settings-layout">
             <section class="panel">
+              <div class="panel-head"><div><span class="eyebrow">ACCOUNT</span><h3>Your workspace</h3></div></div>
+              <div class="status-list">
+                <div class="status-row"><span>Signed in as</span><strong id="settings-account-email">—</strong></div>
+                <div class="status-row"><span>Connected Gmail</span><strong id="settings-gmail-account">Not connected</strong></div>
+              </div>
+              <button id="settings-logout" class="btn btn-ghost btn-sm" type="button">Sign out of this account</button>
+            </section>
+
+            <section class="panel">
               <div class="panel-head"><div><span class="eyebrow">PROFILE</span><h3>Student details</h3></div></div>
               <form id="settings-form" class="settings-form">
                 <label class="field"><span>Name</span><input id="settings-name" type="text" autocomplete="name" placeholder="Your name"></label>
@@ -573,7 +613,7 @@
             <section class="panel">
               <div class="panel-head"><div><span class="eyebrow">SYSTEM</span><h3>Under the hood</h3></div></div>
               <div class="status-list" id="settings-status"></div>
-              <p class="section-description">Gmail is a single-account showcase and is disabled unless the host explicitly enables it. When connected, only recent messages you choose are read; no automatic mailbox scanning runs.</p>
+              <p class="section-description">Each account connects its own Gmail address. The showcase is disabled unless the host explicitly enables it. When connected, only recent messages you choose are read; no automatic mailbox scanning runs.</p>
             </section>
           </div>
         </section>
@@ -625,9 +665,9 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
-  <script src="/static/js/core.js?v=10" defer></script>
-  <script src="/static/js/views.js?v=10" defer></script>
-  <script src="/static/js/tools.js?v=10" defer></script>
-  <script src="/static/js/app.js?v=10" defer></script>
+  <script src="/static/js/core.js?v=11" defer></script>
+  <script src="/static/js/views.js?v=11" defer></script>
+  <script src="/static/js/tools.js?v=11" defer></script>
+  <script src="/static/js/app.js?v=11" defer></script>
 </body>
 </html>

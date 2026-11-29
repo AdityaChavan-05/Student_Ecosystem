@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -25,6 +26,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
+from cryptography.fernet import Fernet, InvalidToken
 from config import Config
 
 # oauthlib blocks plain HTTP by default. Allow it only for local development,
@@ -60,20 +62,27 @@ from ai_summarizer import (
 from categories import BRANCH_MAPPINGS, get_available_branches
 from college_fetcher import get_college_updates, live_status
 from database import (
+    PASSWORD_MIN_LENGTH,
     TASK_PRIORITIES,
     TASK_STATUSES,
+    authenticate_user,
     create_summary,
     create_task,
     create_resource,
+    create_user,
     delete_bookmark,
+    delete_gmail_token,
     delete_resource,
     delete_summary,
     delete_task,
     get_cached_value,
     get_gmail_processed_message,
+    get_gmail_token,
     get_news_seen,
+    get_user,
     list_gmail_processed_messages,
     save_gmail_processed_message,
+    save_gmail_token,
     update_gmail_alert_status,
     get_resource,
     get_settings,
@@ -153,6 +162,7 @@ app.config.update(
     SESSION_COOKIE_SECURE=not (
         Config.DEBUG or _oauth_redirect_host in {"127.0.0.1", "localhost"}
     ),
+    PERMANENT_SESSION_LIFETIME=timedelta(days=Config.SESSION_LIFETIME_DAYS),
 )
 app.json.sort_keys = False
 
@@ -164,45 +174,52 @@ init_db()
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _write_gmail_token(token_path: Path, token_json: str) -> None:
-    """Persist a token with owner-only permissions where the host supports it."""
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(token_json, encoding="utf-8")
-    try:
-        token_path.chmod(0o600)
-    except OSError:
-        pass
+def _gmail_cipher() -> Fernet:
+    """Derive a stable Fernet key for per-user Gmail tokens at rest."""
+    material = Config.GMAIL_TOKEN_ENCRYPTION_KEY or Config.SECRET_KEY
+    key = base64.urlsafe_b64encode(hashlib.sha256(material.encode("utf-8")).digest())
+    return Fernet(key)
 
 
-def get_gmail_credentials():
-    """Load and refresh saved Gmail OAuth credentials when the feature is on."""
-    if not Config.GMAIL_ENABLED:
+def _encrypt_gmail_token(token_json: str) -> str:
+    return _gmail_cipher().encrypt(token_json.encode("utf-8")).decode("ascii")
+
+
+def get_gmail_credentials(user_id: str | None = None):
+    """Load and refresh the signed-in user's encrypted Gmail credentials."""
+    if not Config.GMAIL_ENABLED or not user_id:
         return None
 
-    token_path = Path(Config.GMAIL_TOKEN_FILE)
-
-    if not token_path.exists():
+    encrypted = get_gmail_token(user_id)
+    if not encrypted:
         return None
 
     try:
-        credentials = Credentials.from_authorized_user_file(
-            str(token_path),
+        token_json = _gmail_cipher().decrypt(encrypted.encode("ascii")).decode("utf-8")
+        credentials = Credentials.from_authorized_user_info(
+            json.loads(token_json),
             GMAIL_SCOPES,
         )
 
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(GoogleAuthRequest())
-            _write_gmail_token(token_path, credentials.to_json())
+            save_gmail_token(user_id, _encrypt_gmail_token(credentials.to_json()))
 
         return credentials if credentials.valid else None
+    except InvalidToken:
+        logger.warning(
+            "Stored Gmail token for a user could not be decrypted; it must be reconnected."
+        )
+        delete_gmail_token(user_id)
+        return None
     except Exception:
         logger.warning("Saved Gmail credentials could not be loaded.", exc_info=True)
         return None
 
 
-def get_gmail_service():
-    """Create an authenticated, read-only Gmail API service."""
-    credentials = get_gmail_credentials()
+def get_gmail_service(user_id: str | None = None):
+    """Create an authenticated, read-only Gmail API service for one user."""
+    credentials = get_gmail_credentials(user_id)
 
     if credentials is None:
         return None
@@ -287,12 +304,13 @@ def extract_gmail_body(payload: dict) -> str:
 def process_gmail_message(
     service,
     message_id: str,
+    user_id: str,
     create_task: bool = True,
     recent_only: bool = False,
 ) -> dict:
-    """Analyse one Gmail message; task creation is opt-in per caller."""
+    """Analyse one Gmail message for one user; task creation is opt-in."""
 
-    existing = get_gmail_processed_message(message_id)
+    existing = get_gmail_processed_message(message_id, user_id)
     if existing and not recent_only:
         return existing
 
@@ -379,7 +397,7 @@ def process_gmail_message(
         "tags": summary.get("tags", []),
         "body": "",
         "mode": summary.get("mode", "heuristic"),
-    })
+    }, user_id)
 
     summary_id = saved_summary["id"]
     task_id = ""
@@ -396,7 +414,7 @@ def process_gmail_message(
     if create_task and category in student_categories and actions:
 
         # Check again to prevent duplicate tasks.
-        existing_task = get_task_by_source("gmail", message_id)
+        existing_task = get_task_by_source("gmail", message_id, user_id)
 
         if existing_task:
             task_id = existing_task["id"]
@@ -428,7 +446,7 @@ def process_gmail_message(
                 "tags": ["gmail", category],
                 "source_type": "gmail",
                 "source_id": message_id,
-            })
+            }, user_id)
 
             task_id = task["id"]
 
@@ -448,24 +466,37 @@ def process_gmail_message(
         "summary_id": summary_id,
         "task_id": task_id,
         "alert_status": "open",
-    })
+    }, user_id)
+
+
+def _gmail_account_email(service) -> str:
+    """Best-effort lookup of the connected Google account email."""
+    try:
+        profile = service.users().getProfile(userId="me").execute()
+        return str(profile.get("emailAddress") or "")
+    except Exception:
+        return ""
 
 
 @app.get("/api/gmail/status")
 def gmail_status():
-    credentials = get_gmail_credentials()
+    user_id = current_user_id()
+    service = get_gmail_service(user_id) if user_id else None
     return jsonify(
         {
-            "connected": credentials is not None,
+            "connected": service is not None,
             "enabled": bool(Config.GMAIL_ENABLED),
             "configured": oauth_configured(),
+            "account_email": _gmail_account_email(service) if service else "",
+            "requires_sign_in": user_id is None,
         }
     )
 
 
 @app.get("/api/gmail/messages")
 def gmail_messages():
-    service = get_gmail_service()
+    user_id = current_user_id()
+    service = get_gmail_service(user_id)
 
     if service is None:
         return json_error("Gmail is not connected. Please connect Google first.", 401)
@@ -537,15 +568,16 @@ def gmail_summarize_message(message_id: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message_id):
         return json_error("Invalid Gmail message id.", 400)
 
-    service = get_gmail_service()
+    user_id = current_user_id()
+    service = get_gmail_service(user_id)
     if service is None:
         return json_error("Gmail is not connected.", 401)
 
     try:
         processed = process_gmail_message(
-            service, message_id, create_task=False, recent_only=True
+            service, message_id, user_id, create_task=False, recent_only=True
         )
-        summary = get_summary(processed.get("summary_id", ""))
+        summary = get_summary(processed.get("summary_id", ""), user_id)
         if not summary:
             return json_error("The selected email could not be summarized.", 500)
         return jsonify({"summary": summary, "source": "gmail"})
@@ -558,14 +590,16 @@ def gmail_summarize_message(message_id: str):
 
 @app.post("/api/gmail/disconnect")
 def gmail_disconnect():
-    """Revoke the saved Google token where possible and delete it locally."""
-    token_path = Path(Config.GMAIL_TOKEN_FILE)
+    """Revoke the current user's Google token and remove it from storage."""
+    user_id = current_user_id()
     revoked = False
+    encrypted = get_gmail_token(user_id) if user_id else None
 
-    try:
-        if token_path.is_file():
-            credentials = Credentials.from_authorized_user_file(
-                str(token_path), GMAIL_SCOPES
+    if encrypted:
+        try:
+            token_json = _gmail_cipher().decrypt(encrypted.encode("ascii")).decode("utf-8")
+            credentials = Credentials.from_authorized_user_info(
+                json.loads(token_json), GMAIL_SCOPES
             )
             token = credentials.refresh_token or credentials.token
             if token:
@@ -575,27 +609,30 @@ def gmail_disconnect():
                     timeout=8,
                 )
                 revoked = response.status_code == 200
-    except Exception:
-        logger.warning("Google token revocation failed; local token still removed.", exc_info=True)
+        except Exception:
+            logger.warning(
+                "Google token revocation failed; local token still removed.",
+                exc_info=True,
+            )
 
-    try:
-        token_path.unlink(missing_ok=True)
-    except OSError:
-        logger.warning("Saved Gmail token could not be removed.", exc_info=True)
+    if user_id:
+        delete_gmail_token(user_id)
 
     session.pop("oauth_state", None)
     session.pop("oauth_code_verifier", None)
+    session.pop("oauth_user_id", None)
     return jsonify({"success": True, "revoked": revoked})
 
 
 @app.get("/api/gmail/priority")
 def gmail_priority():
-    """Return analysed Gmail messages in importance order."""
-    if get_gmail_service() is None:
+    """Return analysed Gmail messages in importance order for this user."""
+    user_id = current_user_id()
+    if get_gmail_service(user_id) is None:
         return json_error("Gmail is not connected.", 401)
 
     try:
-        messages = list_gmail_processed_messages(limit=100)
+        messages = list_gmail_processed_messages(limit=100, user_id=user_id)
         return jsonify({"messages": messages})
     except Exception:
         app.logger.exception("Unable to load Gmail priorities")
@@ -604,8 +641,9 @@ def gmail_priority():
 
 @app.patch("/api/gmail/alerts/<message_id>")
 def gmail_update_alert(message_id):
-    """Mark a Gmail alert as open or handled."""
-    if get_gmail_service() is None:
+    """Mark one of this user's Gmail alerts as open or handled."""
+    user_id = current_user_id()
+    if get_gmail_service(user_id) is None:
         return json_error("Gmail is not connected.", 401)
 
     data = request.get_json(silent=True) or {}
@@ -615,7 +653,7 @@ def gmail_update_alert(message_id):
         return json_error("Status must be open or handled.", 400)
 
     try:
-        updated = update_gmail_alert_status(message_id, status)
+        updated = update_gmail_alert_status(message_id, status, user_id)
 
         if not updated:
             return json_error("Gmail alert not found.", 404)
@@ -656,6 +694,94 @@ def cron_request_authorized() -> bool:
     else:
         header = request.headers.get("X-Cron-Secret", "").strip()
     return bool(header and secrets.compare_digest(header, secret))
+
+
+CRON_PATHS = {
+    "/api/social/poll",
+    "/api/events/refresh",
+    "/api/news/refresh",
+}
+PUBLIC_API_PATHS = {
+    "/api/health",
+    "/api/auth/signup",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/me",
+    "/api/gmail/status",
+    "/auth/google/callback",
+}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def current_user_id() -> str | None:
+    """Return the signed-in account id, clearing stale sessions safely."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    if not get_user(user_id):
+        session.clear()
+        return None
+    return user_id
+
+
+def _csrf_token() -> str:
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return token
+
+
+def _csrf_exempt() -> bool:
+    if request.method in SAFE_METHODS:
+        return True
+    if request.path in CRON_PATHS and cron_request_authorized():
+        return True
+    return False
+
+
+def _public_request() -> bool:
+    if request.path.startswith("/static/"):
+        return True
+    if request.method == "OPTIONS":
+        return True
+    if request.path in CRON_PATHS or request.path in PUBLIC_API_PATHS:
+        return True
+    return request.path in {
+        "/",
+        "/favicon.ico",
+        "/manifest.webmanifest",
+        "/news",
+        "/college",
+        "/opportunities",
+        "/mail",
+        "/vault",
+        "/tasks",
+    }
+
+
+@app.before_request
+def security_guard():
+    """Issue CSRF tokens and require a session for private API routes."""
+    if request.path.startswith("/static/"):
+        return None
+
+    _csrf_token()
+
+    if not _csrf_exempt():
+        supplied = request.headers.get("X-CSRF-Token", "")
+        if not supplied and request.is_json:
+            supplied = str((request.get_json(silent=True) or {}).get("csrf_token") or "")
+        if not supplied or not secrets.compare_digest(str(supplied), str(session["csrf_token"])):
+            return json_error("Invalid CSRF token. Please refresh and try again.", 403)
+
+    if _public_request():
+        return None
+
+    if not current_user_id():
+        if request.path.startswith("/api/") or request.path.startswith("/auth/"):
+            return json_error("Please sign in to continue.", 401)
+    return None
 
 
 def request_json() -> dict:
@@ -724,7 +850,7 @@ def _news_cache_is_current(cached: dict) -> bool:
     return not as_of or as_of == today().isoformat()
 
 
-def _record_visible_news(articles: list[dict]) -> None:
+def _record_visible_news(articles: list[dict], user_id: str = "") -> None:
     """Remember shown stories so they are not repeated on later days."""
     items = [
         {"item_key": _news_item_key(article), "title": article.get("title", "")}
@@ -732,12 +858,12 @@ def _record_visible_news(articles: list[dict]) -> None:
         if not article.get("fallback")
     ]
     try:
-        record_news_seen(items)
+        record_news_seen(items, user_id)
     except Exception:
         logger.info("Could not record shown news; continuing without history.")
 
 
-def _drop_already_shown_news(articles: list[dict]) -> tuple[list[dict], int]:
+def _drop_already_shown_news(articles: list[dict], user_id: str = "") -> tuple[list[dict], int]:
     """Remove stories first shown on an earlier day.
 
     Same-day repeats are allowed (a refresh during the day can keep a story),
@@ -751,7 +877,7 @@ def _drop_already_shown_news(articles: list[dict]) -> tuple[list[dict], int]:
         if not article.get("fallback")
     ]
     try:
-        seen = get_news_seen(keys)
+        seen = get_news_seen(keys, user_id)
     except Exception:
         logger.info("Could not read news history; keeping the fresh feed.")
         seen = {}
@@ -808,7 +934,13 @@ def _news_payload(
     return payload
 
 
-def load_news(branch: str, limit: int, force_refresh: bool = False, query: str = "") -> dict:
+def load_news(
+    branch: str,
+    limit: int,
+    force_refresh: bool = False,
+    query: str = "",
+    user_id: str = "",
+) -> dict:
     """Fetch + summarise branch news with one shared cache and safe fallbacks.
 
     The cache key is independent of ``limit`` and ``q``: every tab, teaser and
@@ -874,7 +1006,7 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
 
         # Drop anything first shown on an earlier day, then summarise what is
         # genuinely new. Fallbacks survive so the card is never blank.
-        fetched_articles, dropped = _drop_already_shown_news(fetched_articles)
+        fetched_articles, dropped = _drop_already_shown_news(fetched_articles, user_id)
         if dropped:
             logger.info("News: skipped %s story(ies) already shown on an earlier day.", dropped)
 
@@ -928,7 +1060,7 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
             "source_status": fetched.get("source_status") or {},
         }
         visible = _filter_news_by_query(results, query)[:limit]
-        _record_visible_news(visible)
+        _record_visible_news(visible, user_id)
         payload = {
             **common,
             "count": len(visible),
@@ -947,7 +1079,7 @@ def load_news(branch: str, limit: int, force_refresh: bool = False, query: str =
         )
         # Keep the seen history bounded without touching today's rows.
         try:
-            prune_news_seen(Config.NEWS_SEEN_DAYS)
+            prune_news_seen(Config.NEWS_SEEN_DAYS, user_id)
         except Exception:
             logger.info("News history prune skipped.")
         return payload
@@ -1143,10 +1275,10 @@ def _format_event_dates(starts_at: str, ends_at: str, fallback: str = "") -> str
     return f"{start.strftime('%d %b %Y')} – {end.strftime('%d %b %Y')}"
 
 
-def decorate_opportunities(items: list[dict]) -> list[dict]:
+def decorate_opportunities(items: list[dict], user_id: str = "") -> list[dict]:
     saved = {
         bookmark["item_key"]
-        for bookmark in list_bookmarks(type_filter="opportunity")
+        for bookmark in list_bookmarks(type_filter="opportunity", user_id=user_id)
     }
     decorated = []
     for item in items:
@@ -1181,6 +1313,7 @@ def load_events(
     query: str = "",
     limit: int = 60,
     force_refresh: bool = False,
+    user_id: str = "",
 ) -> dict:
     """Return verified live events, merged with the evergreen directory.
 
@@ -1228,7 +1361,7 @@ def load_events(
                         prune_events(source, ids)
                 prune_expired_events()
 
-                items = decorate_opportunities(list_opportunities())
+                items = decorate_opportunities(list_opportunities(), user_id)
                 live_count = sum(1 for item in items if item.get("is_live"))
                 payload = {
                     "count": len(items),
@@ -1250,7 +1383,8 @@ def load_events(
                     key, payload, ttl_minutes=Config.EVENTS_CACHE_MINUTES
                 )
 
-    items = list(payload.get("events") or [])
+    # Re-apply per-user saved state; the feed cache itself is shared.
+    items = decorate_opportunities(list(payload.get("events") or []), user_id)
     if track and track != "All":
         items = [item for item in items if item.get("track") == track]
     if mode and mode != "All":
@@ -1301,30 +1435,33 @@ def load_events(
     }
 
 
-def build_briefing(force: bool = False) -> dict:
-    profile = get_settings()
-    tasks = [task for task in list_tasks() if task["status"] != "done"][:5]
+def build_briefing(user_id: str = "", force: bool = False) -> dict:
+    profile = get_settings(user_id)
+    tasks = [task for task in list_tasks(user_id=user_id) if task["status"] != "done"][:5]
     # Prefer upcoming campus items so the briefing does not lead with a closed event.
     campus_updates = load_campus(12, force_refresh=force).get("updates", [])
     upcoming = [item for item in campus_updates if (item.get("days_left") or 0) >= 0]
     upcoming.sort(key=lambda item: str(item.get("deadline") or "9999-12-31"))
     campus = (upcoming or campus_updates)[:3]
-    opportunities = decorate_opportunities(list_opportunities(deadline_window="open"))[:3]
+    opportunities = decorate_opportunities(
+        list_opportunities(deadline_window="open"), user_id
+    )[:3]
     branch = profile.get("branch", "Computer Science")
     # Reuse the shared news cache. A briefing refresh must not trigger a second
     # upstream RSS fetch after the user already refreshed the news view.
     try:
-        load_news(branch, 9)
+        load_news(branch, 9, user_id=user_id)
     except Exception:
         logger.info("News feed unavailable while building briefing.")
     news_cached = get_cached_value(cache_key("news-feed", branch))
     news = (news_cached or {}).get("articles", [])[:2] if isinstance(news_cached, dict) else []
     try:
-        recent = recent_news_titles(days=2, limit=8)
+        recent = recent_news_titles(days=2, limit=8, user_id=user_id)
     except Exception:
         recent = []
 
     context = {
+        "user_id": user_id,
         "student": profile.get("name", "Student"),
         "branch": profile.get("branch", "Computer Science"),
         "date": date.today().isoformat(),
@@ -1478,6 +1615,10 @@ def google_login():
     if not credentials_file.is_file():
         return json_error("Google OAuth credentials file is missing.", 503)
 
+    user_id = current_user_id()
+    if not user_id:
+        return json_error("Please sign in before connecting Gmail.", 401)
+
     flow = Flow.from_client_secrets_file(
         str(credentials_file),
         scopes=GMAIL_SCOPES,
@@ -1492,6 +1633,7 @@ def google_login():
 
     session["oauth_code_verifier"] = flow.code_verifier
     session["oauth_state"] = state
+    session["oauth_user_id"] = user_id
 
     return redirect(authorization_url)
 
@@ -1505,11 +1647,16 @@ def google_callback():
             503,
         )
 
+    user_id = current_user_id()
+    oauth_user_id = session.pop("oauth_user_id", None)
     expected_state = session.pop("oauth_state", None)
     received_state = request.args.get("state", "")
 
     if (
-        not expected_state
+        not user_id
+        or not oauth_user_id
+        or not secrets.compare_digest(user_id, oauth_user_id)
+        or not expected_state
         or not received_state
         or not secrets.compare_digest(expected_state, received_state)
     ):
@@ -1540,7 +1687,7 @@ def google_callback():
         flow.fetch_token(authorization_response=request.url)
 
         credentials = flow.credentials
-        _write_gmail_token(Path(Config.GMAIL_TOKEN_FILE), credentials.to_json())
+        save_gmail_token(user_id, _encrypt_gmail_token(credentials.to_json()))
 
         return redirect("/#mail")
 
@@ -1587,6 +1734,75 @@ def manifest():
 
 
 # ---------------------------------------------------------------------------
+# Accounts
+# ---------------------------------------------------------------------------
+
+@app.post("/api/auth/signup")
+def auth_signup():
+    data = request_json()
+    email = str(data.get("email") or "").strip().lower()
+    password = str(data.get("password") or "")
+    name = str(data.get("name") or "").strip()
+
+    if not email or not password:
+        return json_error("Email and password are required.")
+    try:
+        user = create_user(email, password, name)
+    except ValueError as error:
+        return json_error(str(error), 400)
+
+    session.clear()
+    session.permanent = True
+    session["user_id"] = user["id"]
+    return jsonify(
+        {
+            "success": True,
+            "user": user,
+            "csrf_token": _csrf_token(),
+            "password_min_length": PASSWORD_MIN_LENGTH,
+        }
+    ), 201
+
+
+@app.post("/api/auth/login")
+def auth_login():
+    data = request_json()
+    email = str(data.get("email") or "").strip().lower()
+    password = str(data.get("password") or "")
+
+    if not email or not password:
+        return json_error("Email and password are required.")
+
+    user = authenticate_user(email, password)
+    if not user:
+        return json_error("Incorrect email or password.", 401)
+
+    session.clear()
+    session.permanent = True
+    session["user_id"] = user["id"]
+    return jsonify({"success": True, "user": user, "csrf_token": _csrf_token()})
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    session.clear()
+    return jsonify({"success": True, "csrf_token": _csrf_token()})
+
+
+@app.get("/api/auth/me")
+def auth_me():
+    user_id = current_user_id()
+    return jsonify(
+        {
+            "authenticated": bool(user_id),
+            "user": get_user(user_id) if user_id else None,
+            "csrf_token": _csrf_token(),
+            "password_min_length": PASSWORD_MIN_LENGTH,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
 # Core API
 # ---------------------------------------------------------------------------
 
@@ -1606,16 +1822,19 @@ def health():
 
 @app.get("/api/bootstrap")
 def bootstrap():
-    profile = get_settings()
+    user_id = current_user_id() or ""
+    profile = get_settings(user_id)
     branches = get_available_branches()
     if profile.get("branch") not in branches:
         profile["branch"] = branches[0]
     return jsonify(
         {
+            "user": get_user(user_id) if user_id else None,
+            "csrf_token": _csrf_token(),
             "profile": profile,
             "branches": branches,
             "topics": BRANCH_MAPPINGS,
-            "stats": get_stats(),
+            "stats": get_stats(user_id),
             "college": {
                 "name": Config.COLLEGE_NAME,
                 "short_name": Config.COLLEGE_SHORT_NAME,
@@ -1635,10 +1854,11 @@ def bootstrap():
 
 @app.route("/api/profile", methods=["GET", "PATCH", "POST"])
 def profile():
+    user_id = current_user_id() or ""
     if request.method == "GET":
-        return jsonify({"profile": get_settings()})
+        return jsonify({"profile": get_settings(user_id)})
     patch = request_json()
-    current = get_settings()
+    current = get_settings(user_id)
     new_branch = patch.get("branch")
     if new_branch and new_branch not in BRANCH_MAPPINGS:
         return json_error("Unsupported engineering branch.")
@@ -1661,8 +1881,8 @@ def profile():
             for item in dict.fromkeys(str(part).strip() for part in preferences)
             if item in BRANCH_MAPPINGS
         ][:7]
-    updated = update_settings(patch)
-    return jsonify({"profile": updated, "stats": get_stats()})
+    updated = update_settings(user_id, patch)
+    return jsonify({"profile": updated, "stats": get_stats(user_id)})
 
 
 @app.get("/api/branches")
@@ -1672,12 +1892,13 @@ def branches():
 
 @app.get("/api/stats")
 def stats():
-    return jsonify({"stats": get_stats()})
+    return jsonify({"stats": get_stats(current_user_id() or "")})
 
 
 @app.get("/api/news")
 def news_api():
-    branch = (request.args.get("branch") or get_settings().get("branch") or "Computer Science").strip()
+    user_id = current_user_id() or ""
+    branch = (request.args.get("branch") or get_settings(user_id).get("branch") or "Computer Science").strip()
     if branch not in BRANCH_MAPPINGS:
         return json_error("Unsupported engineering branch.", available_branches=get_available_branches())
 
@@ -1698,12 +1919,14 @@ def news_api():
     ]
     if not raw_preferences:
         preferences = [
-            item for item in (get_settings().get("news_preferences") or [])
+            item for item in (get_settings(user_id).get("news_preferences") or [])
             if item in BRANCH_MAPPINGS
         ]
 
     try:
-        payload = load_news(branch, limit, force_refresh=force_refresh, query=query)
+        payload = load_news(
+            branch, limit, force_refresh=force_refresh, query=query, user_id=user_id
+        )
         if preferences:
             payload["articles"] = filter_news_by_preferences(
                 payload.get("articles", []), preferences
@@ -1820,7 +2043,9 @@ def social_alerts_read():
     if marked:
         invalidate_cache_prefix("social:")
         invalidate_cache_prefix("campus:")
-    return jsonify({"marked": marked, "stats": get_stats()})
+    return jsonify(
+        {"marked": marked, "stats": get_stats(current_user_id() or "")}
+    )
 
 
 @app.get("/api/events")
@@ -1847,6 +2072,7 @@ def events_api():
             query=query,
             limit=limit,
             force_refresh=force_refresh,
+            user_id=current_user_id() or "",
         )
     except Exception:
         logger.exception("Events feed failed.")
@@ -1902,7 +2128,7 @@ def refresh_news_cron():
     if not cron_request_authorized():
         return json_error("Unauthorized.", 401)
 
-    branch = (request.args.get("branch") or get_settings().get("branch") or "Computer Science").strip()
+    branch = (request.args.get("branch") or get_settings("").get("branch") or "Computer Science").strip()
     if branch not in BRANCH_MAPPINGS:
         branch = "Computer Science"
     try:
@@ -1925,6 +2151,7 @@ def refresh_news_cron():
 
 @app.route("/api/summarize", methods=["POST"])
 def summarize_mail():
+    user_id = current_user_id() or ""
     data = request_json()
     text = (data.get("text") or "").strip()
     subject = (data.get("subject") or "").strip()
@@ -1953,7 +2180,8 @@ def summarize_mail():
             "sender": sender,
             "source": source or "paste",
             "body": text,
-        }
+        },
+        user_id,
     )
 
     task = None
@@ -1972,7 +2200,8 @@ def summarize_mail():
                 "tags": ["mail", *normalise_tags(summary.get("tags"))][:5],
                 "source_type": "summary",
                 "source_id": saved["id"],
-            }
+            },
+            user_id,
         )
 
     return jsonify(
@@ -1986,6 +2215,7 @@ def summarize_mail():
 
 @app.route("/api/summaries", methods=["GET", "POST"])
 def summaries():
+    user_id = current_user_id() or ""
     if request.method == "POST":
         data = request_json()
         text = (data.get("text") or "").strip()
@@ -2003,7 +2233,8 @@ def summaries():
                 "sender": (data.get("sender") or "").strip(),
                 "source": (data.get("source") or "paste")[:20],
                 "body": text,
-            }
+            },
+            user_id,
         )
         return jsonify({"summary": saved}), 201
 
@@ -2013,20 +2244,21 @@ def summaries():
         limit = int(limit)
     except (TypeError, ValueError):
         limit = 50
-    summaries = list_summaries(limit=limit, query=query)
+    summaries = list_summaries(limit=limit, query=query, user_id=user_id)
     return jsonify({"count": len(summaries), "summaries": summaries})
 
 
 @app.delete("/api/summaries/<summary_id>")
 def remove_summary(summary_id: str):
-    if not delete_summary(summary_id):
+    if not delete_summary(summary_id, current_user_id() or ""):
         return json_error("Summary not found.", 404)
     return jsonify({"deleted": True, "id": summary_id})
 
 
 @app.post("/api/summaries/<summary_id>/task")
 def summary_to_task(summary_id: str):
-    summary = get_summary(summary_id)
+    user_id = current_user_id() or ""
+    summary = get_summary(summary_id, user_id)
     if not summary:
         return json_error("Summary not found.", 404)
     data = request_json()
@@ -2044,39 +2276,48 @@ def summary_to_task(summary_id: str):
             "tags": ["mail", *normalise_tags(summary.get("tags"))][:5],
             "source_type": "summary",
             "source_id": summary_id,
-        }
+        },
+        user_id,
     )
     return jsonify({"task": task}), 201
 
 
 @app.get("/api/tasks")
 def tasks():
+    user_id = current_user_id() or ""
     status = (request.args.get("status") or "").strip()
     priority = (request.args.get("priority") or "").strip()
     query = (request.args.get("q") or "").strip()
-    items = list_tasks(status=status, priority=priority, query=query)
+    items = list_tasks(status=status, priority=priority, query=query, user_id=user_id)
     counts = {"todo": 0, "doing": 0, "done": 0}
-    for item in list_tasks():
+    for item in list_tasks(user_id=user_id):
         counts[item["status"]] = counts.get(item["status"], 0) + 1
-    return jsonify({"count": len(items), "tasks": items, "counts": counts, "stats": get_stats()})
+    return jsonify({
+        "count": len(items),
+        "tasks": items,
+        "counts": counts,
+        "stats": get_stats(user_id),
+    })
 
 
 @app.post("/api/tasks")
 def add_task():
+    user_id = current_user_id() or ""
     data = request_json()
     if not (data.get("title") or "").strip():
         return json_error("A task title is required.", 422)
     data["tags"] = normalise_tags(data.get("tags"))
-    task = create_task(data)
-    return jsonify({"task": task, "stats": get_stats()}), 201
+    task = create_task(data, user_id)
+    return jsonify({"task": task, "stats": get_stats(user_id)}), 201
 
 
 @app.route("/api/tasks/<task_id>", methods=["PATCH", "POST", "DELETE"])
 def task_detail(task_id: str):
+    user_id = current_user_id() or ""
     if request.method == "DELETE":
-        if not delete_task(task_id):
+        if not delete_task(task_id, user_id):
             return json_error("Task not found.", 404)
-        return jsonify({"deleted": True, "id": task_id, "stats": get_stats()})
+        return jsonify({"deleted": True, "id": task_id, "stats": get_stats(user_id)})
     patch = request_json()
     if not patch:
         return json_error("No task changes were provided.", 422)
@@ -2088,92 +2329,102 @@ def task_detail(task_id: str):
         return json_error("A task title cannot be empty.", 422)
     if "tags" in patch:
         patch["tags"] = normalise_tags(patch.get("tags"))
-    task = update_task(task_id, patch)
+    task = update_task(task_id, patch, user_id)
     if not task:
         return json_error("Task not found.", 404)
-    return jsonify({"task": task, "stats": get_stats()})
+    return jsonify({"task": task, "stats": get_stats(user_id)})
 
 
 @app.get("/api/vault")
 def vault():
+    user_id = current_user_id() or ""
     branch = (request.args.get("branch") or "").strip()
     subject = (request.args.get("subject") or "").strip()
     type_filter = (request.args.get("type") or "").strip()
     query = (request.args.get("q") or "").strip()
     items = list_resources(
-        subject=subject, branch=branch, type_filter=type_filter, query=query
+        subject=subject, branch=branch, type_filter=type_filter, query=query,
+        user_id=user_id,
     )
-    subjects = sorted({item["subject"] for item in list_resources()})
-    types = sorted({item["type"] for item in list_resources()})
+    all_items = list_resources(user_id=user_id)
+    subjects = sorted({item["subject"] for item in all_items})
+    types = sorted({item["type"] for item in all_items})
     return jsonify(
         {
             "count": len(items),
             "resources": items,
             "subjects": subjects,
             "types": types,
-            "stats": get_stats(),
+            "stats": get_stats(user_id),
         }
     )
 
 
 @app.post("/api/vault")
 def add_resource_api():
+    user_id = current_user_id() or ""
     data = request_json()
     if not (data.get("title") or "").strip():
         return json_error("A resource title is required.", 422)
     data["tags"] = normalise_tags(data.get("tags"))
-    resource = create_resource(data)
-    return jsonify({"resource": resource, "stats": get_stats()}), 201
+    resource = create_resource(data, user_id)
+    return jsonify({"resource": resource, "stats": get_stats(user_id)}), 201
 
 
 @app.route("/api/vault/<resource_id>", methods=["PATCH", "POST", "DELETE"])
 def resource_detail(resource_id: str):
+    user_id = current_user_id() or ""
     if request.method == "DELETE":
-        if not delete_resource(resource_id):
+        if not delete_resource(resource_id, user_id):
             return json_error("Resource not found.", 404)
-        return jsonify({"deleted": True, "id": resource_id, "stats": get_stats()})
+        return jsonify({"deleted": True, "id": resource_id, "stats": get_stats(user_id)})
     patch = request_json()
     if "tags" in patch:
         patch["tags"] = normalise_tags(patch.get("tags"))
-    resource = update_resource(resource_id, patch)
+    resource = update_resource(resource_id, patch, user_id)
     if not resource:
         return json_error("Resource not found.", 404)
-    return jsonify({"resource": resource, "stats": get_stats()})
+    return jsonify({"resource": resource, "stats": get_stats(user_id)})
 
 
 @app.get("/api/bookmarks")
 def bookmarks():
     type_filter = (request.args.get("type") or "").strip()
     query = (request.args.get("q") or "").strip()
-    items = list_bookmarks(type_filter=type_filter, query=query)
+    items = list_bookmarks(
+        type_filter=type_filter, query=query, user_id=current_user_id() or ""
+    )
     return jsonify({"count": len(items), "bookmarks": items})
 
 
 @app.post("/api/bookmarks")
 def bookmark_toggle():
+    user_id = current_user_id() or ""
     data = request_json()
     if not (data.get("item_key") or "").strip():
         return json_error("item_key is required.", 422)
     try:
-        result = toggle_bookmark(data)
+        result = toggle_bookmark(data, user_id)
     except ValueError as error:
         return json_error(str(error), 422)
-    result["stats"] = get_stats()
+    result["stats"] = get_stats(user_id)
     return jsonify(result)
 
 
 @app.delete("/api/bookmarks/<bookmark_id>")
 def bookmark_delete(bookmark_id: str):
-    if not delete_bookmark(bookmark_id):
+    user_id = current_user_id() or ""
+    if not delete_bookmark(bookmark_id, user_id):
         return json_error("Bookmark not found.", 404)
-    return jsonify({"deleted": True, "id": bookmark_id, "stats": get_stats()})
+    return jsonify({"deleted": True, "id": bookmark_id, "stats": get_stats(user_id)})
 
 
 @app.get("/api/briefing")
 def briefing():
+    user_id = current_user_id() or ""
     force = (request.args.get("refresh", "false") or "").lower() == "true"
-    result = build_briefing(force=force)
-    return jsonify({"briefing": result, "stats": get_stats()})
+    result = build_briefing(user_id, force=force)
+    return jsonify({"briefing": result, "stats": get_stats(user_id)})
 
 
 @app.get("/api/search")
@@ -2190,20 +2441,21 @@ def search():
                 "bookmarks": [],
             }
         )
-    return jsonify({"query": query, **search_all(query)})
+    return jsonify({"query": query, **search_all(query, user_id=current_user_id() or "")})
 
 
 @app.get("/api/notifications")
 def notifications():
     """A compact digest used by the header bell."""
 
-    tasks = list_tasks()
+    user_id = current_user_id() or ""
+    tasks = list_tasks(user_id=user_id)
     due = [
         task for task in tasks
         if task["status"] != "done" and task.get("due_date")
     ][:5]
 
-    stats = get_stats()
+    stats = get_stats(user_id)
 
     items = [
         {
@@ -2218,7 +2470,7 @@ def notifications():
 
     # Include important, unhandled Gmail alerts.
     try:
-        gmail_alerts = list_gmail_processed_messages(limit=100)
+        gmail_alerts = list_gmail_processed_messages(limit=100, user_id=user_id)
 
         for alert in gmail_alerts:
             try:
@@ -2251,7 +2503,7 @@ def notifications():
             "link": alert.get("link"),
         })
 
-    stats = get_stats()
+    stats = get_stats(user_id)
     return jsonify({
         "count": len(items),
         "items": items,
@@ -2270,8 +2522,12 @@ def add_cors_headers(response):
         response.headers["Access-Control-Allow-Origin"] = "*" if "*" in allowed else origin
         response.headers["Vary"] = "Origin"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Accept"
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Accept, X-CSRF-Token, Authorization, X-Cron-Secret"
+        )
         response.headers["Access-Control-Max-Age"] = "86400"
+    if request.path.startswith("/api/auth/") or request.path.startswith("/api/gmail/"):
+        response.headers["Cache-Control"] = "no-store"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return response

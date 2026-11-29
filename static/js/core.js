@@ -31,6 +31,12 @@ const TYPE_ICONS = {
 };
 
 const state = {
+  authenticated: false,
+  user: null,
+  csrfToken: "",
+  passwordMinLength: 8,
+  gmailConnected: false,
+  gmailAccountEmail: "",
   profile: {
     name: "MIT-WPU Student",
     branch: "Computer Science",
@@ -69,7 +75,18 @@ const state = {
   savedKeys: new Set(),
   briefing: null,
   currentSummary: null,
-  loaded: { summaries: false, gmailInbox: false },
+  loaded: {
+    overview: false,
+    campus: false,
+    opportunities: false,
+    news: false,
+    mail: false,
+    vault: false,
+    tasks: false,
+    saved: false,
+    summaries: false,
+    gmailInbox: false,
+  },
   filters: {
     campusCategory: "All",
     campusQuery: "",
@@ -303,6 +320,9 @@ async function api(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   const init = { method, signal: controller.signal, headers: { Accept: "application/json" } };
+  if (!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()) && state.csrfToken) {
+    init.headers["X-CSRF-Token"] = state.csrfToken;
+  }
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -319,6 +339,13 @@ async function api(path, options = {}) {
       throw new Error("The server returned an unexpected response.");
     }
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        !path.startsWith("/api/auth/") &&
+        /sign in/i.test(data.error || "")
+      ) {
+        if (typeof showAuthGate === "function") showAuthGate();
+      }
       const error = new Error(data.error || `Request failed (${response.status}).`);
       error.status = response.status;
       error.data = data;
@@ -333,6 +360,56 @@ async function api(path, options = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/* --------------------------------------------------------------------------
+   Session state
+   -------------------------------------------------------------------------- */
+
+function resetUserData() {
+  state.profile = {
+    name: "MIT-WPU Student",
+    branch: "Computer Science",
+    year: "3rd Year",
+    semester: "Semester 5",
+    goal: "",
+  };
+  state.stats = {};
+  state.today = "";
+  state.campus = [];
+  state.campusCategories = {};
+  state.campusStatus = null;
+  state.campusUpdated = "";
+  state.opportunities = [];
+  state.oppTracks = [];
+  state.oppMeta = null;
+  state.news = [];
+  state.newsMeta = null;
+  state.summaries = [];
+  state.tasks = [];
+  state.taskCounts = { todo: 0, doing: 0, done: 0 };
+  state.vault = [];
+  state.vaultSubjects = [];
+  state.vaultTypes = [];
+  state.bookmarks = [];
+  state.savedKeys = new Set();
+  state.briefing = null;
+  state.currentSummary = null;
+  state.gmailConnected = false;
+  state.gmailAccountEmail = "";
+  state.loaded = {
+    overview: false,
+    campus: false,
+    opportunities: false,
+    news: false,
+    mail: false,
+    vault: false,
+    tasks: false,
+    saved: false,
+    summaries: false,
+    gmailInbox: false,
+  };
+  if (typeof gmailNextPageToken !== "undefined") gmailNextPageToken = null;
 }
 
 /* --------------------------------------------------------------------------
@@ -553,6 +630,8 @@ function updateProfileUI() {
   if (sidebarBranch) sidebarBranch.textContent = `${branch} · ${state.profile.year || "Student"}`;
   if (sidebarAvatar) sidebarAvatar.textContent = avatarText;
   if (topbarAvatar) topbarAvatar.textContent = avatarText;
+  const accountEmail = $("#account-email");
+  if (accountEmail) accountEmail.textContent = state.user?.email || name;
 
   const aiPill = $("#ai-status-pill");
   const aiText = $("#ai-status-text");
@@ -608,6 +687,7 @@ function currentView() {
 }
 
 async function route() {
+  if (!state.authenticated) return;
   const view = currentView();
   $$(".view").forEach((section) => section.classList.toggle("active", section.dataset.view === view));
   setActiveView(view);

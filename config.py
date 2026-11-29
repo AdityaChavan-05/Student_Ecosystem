@@ -60,24 +60,6 @@ def _default_database_path() -> str:
     return str(local)
 
 
-def _default_token_path() -> str:
-    """Return a writable OAuth token path (serverless hosts need /tmp)."""
-    configured = os.getenv("GMAIL_TOKEN_FILE", "").strip()
-    if configured:
-        return configured
-
-    local = BASE_DIR / "instance" / "gmail_token.json"
-    try:
-        local.parent.mkdir(parents=True, exist_ok=True)
-        probe = local.parent / ".write_probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
-    except OSError:
-        return str(Path(tempfile.gettempdir()) / local.name)
-
-    return str(local)
-
-
 class Config:
     """Application configuration."""
 
@@ -91,11 +73,14 @@ class Config:
     DEBUG = _env_bool("FLASK_DEBUG", False)
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     JSON_SORT_KEYS = False
+    SESSION_LIFETIME_DAYS = max(1, _env_int("SESSION_LIFETIME_DAYS", 14))
 
     # Gmail OAuth ---------------------------------------------------------
-    # The app has no per-user authentication, so a Gmail connection is a
-    # single-account showcase. It stays off unless the host opts in explicitly.
+    # Gmail stays off unless the host opts in. Each signed-in user connects
+    # their own mailbox through the site's OAuth app; tokens are encrypted and
+    # stored per user in SQLite, never in a browser or a shared token file.
     GMAIL_ENABLED = _env_bool("GMAIL_ENABLED", False)
+    GMAIL_TOKEN_ENCRYPTION_KEY = os.getenv("GMAIL_TOKEN_ENCRYPTION_KEY", "").strip()
     GOOGLE_CLIENT_SECRETS_FILE = os.getenv(
         "GOOGLE_CLIENT_SECRETS_FILE",
         str(BASE_DIR / "credentials.json"),
@@ -104,7 +89,6 @@ class Config:
         "GOOGLE_REDIRECT_URI",
         "http://127.0.0.1:5000/auth/google/callback",
     )
-    GMAIL_TOKEN_FILE = _default_token_path()
 
     # Storage -------------------------------------------------------------
     DATABASE_PATH = _default_database_path()

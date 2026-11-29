@@ -18,7 +18,7 @@ Built as a zero-build **Flask + SQLite + vanilla JavaScript** single-page app. N
 | **Academic Vault** | 28 seeded resources plus your own links/notes: subjects, branch scope, types (course, notes, video, practice, tool), starring, search and filters. |
 | **Task Hub** | Kanban board (To do / In progress / Done) with drag-and-drop, priorities, due dates, tags, overdue tracking and source links back to campus notices, opportunities, news and mail summaries. |
 | **Saved** | One library for bookmarked campus updates, opportunities, briefings and summaries. |
-| **Settings** | Profile, branch, news interests, year, semester, goal, and a live status board for AI, campus, social APIs and storage. Gmail has no background scanning setting. |
+| **Settings** | Account identity, connected Gmail address, profile, branch, news interests, year, semester, goal, and a live status board for AI, campus, social APIs and storage. Gmail has no background scanning setting. |
 
 Global touches: instant search per view, accessible Grid/List controls on News and Events (remembered in the browser), **Ctrl/Cmd + K** command palette (`/` also works), notifications panel for imminent deadlines, skeleton loaders, retryable empty/error states, toasts, keyboard and screen-reader labels, reduced-motion support, dark/light themes (persisted, respects OS preference), responsive laptop/mobile layouts and a mobile bottom navigation bar.
 
@@ -43,7 +43,7 @@ copy .env.example .env        # Windows
 python app.py
 ```
 
-Open <http://localhost:5000>. The SQLite database (`instance/student_ecosystem.db`) is created and seeded automatically on first request.
+Open <http://localhost:5000>, choose **Create account**, and sign up with an email and password (minimum 8 characters). The SQLite database (`instance/student_ecosystem.db`) is created and seeded automatically on first request. Each account gets its own profile, tasks, summaries, bookmarks, vault additions, news history and Gmail connection; the seeded vault library stays shared.
 
 ### Optional: enable Gemini summaries
 
@@ -84,21 +84,25 @@ The first successful poll records existing posts as already seen. Later polls cr
 
 Keep tokens only in `.env`/host environment variables, never in frontend code, commits or screenshots. If a request fails, the official links remain available and a short "unavailable" note is returned by the social API.
 
-### Optional: Gmail showcase
+### Accounts and privacy
 
-Gmail is intentionally off by default. Set `GMAIL_ENABLED=true` only for a trusted single-account demo: this app has no per-user login, so a connected mailbox would otherwise be readable by any visitor. The connection uses official Google OAuth with the read-only `gmail.readonly` scope, validates `state` and PKCE in the Flask session, never sends tokens to the browser, and stores the token with owner-only permissions on the server.
+Site accounts use email + password with `pbkdf2:sha256:320000` password hashing and signed, HttpOnly Flask session cookies. There is no password or Gmail token in `localStorage`. All private API routes require a session, and state-changing requests require an `X-CSRF-Token` header issued by `/api/auth/me` (or the bootstrap/login response). Signing out clears the session and all cached UI data for that user.
 
-When enabled, the Mail & Notices view lists only messages from the previous 48 hours and summarizes a message only after you press **Summarize** on that specific card. There is no automatic or bulk mailbox scanning; the legacy bulk-analysis endpoint returns `410`. **Disconnect** revokes the Google token where possible and deletes the saved token.
+### Optional: per-user Gmail showcase
+
+Gmail is intentionally off by default. The **host owns one Google Cloud OAuth app**; students do not create their own project or paste client IDs into the site. After signing in, each account clicks **Connect Gmail** to authorize its own mailbox through that app. The connection uses official Google OAuth with the exact read-only `https://www.googleapis.com/auth/gmail.readonly` scope, validates `state` and PKCE in the Flask session, and stores the encrypted token per user in SQLite. Tokens and refresh tokens are never sent to the browser or kept in a shared token file.
+
+When enabled, the Mail & Notices view lists only messages from the previous 48 hours and summarizes a message only after you press **Summarize** on that specific card. There is no automatic or bulk mailbox scanning; the legacy bulk-analysis endpoint returns `410`. **Disconnect** revokes the Google token where possible and deletes that user's saved token. Gmail tokens are encrypted with a key derived from `SECRET_KEY`, or from `GMAIL_TOKEN_ENCRYPTION_KEY` when set; changing either key means users must reconnect.
 
 To activate it:
 
-1. Create a Google Cloud OAuth client of type **Web application**.
+1. Create one Google Cloud OAuth client of type **Web application** for the host.
 2. Register the exact redirect URI, e.g. `https://<your-domain>/auth/google/callback`.
 3. Put the downloaded client JSON on the server (never in Git) and set `GOOGLE_CLIENT_SECRETS_FILE`.
-4. Set `SECRET_KEY`, `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI` and `GMAIL_TOKEN_FILE`.
-5. Keep the token path persistent on a VM; on Vercel use a persistent store for real use because `/tmp` is ephemeral and per-instance.
+4. Set a stable `SECRET_KEY`, `GMAIL_ENABLED=true` and `GOOGLE_REDIRECT_URI`; optionally set `GMAIL_TOKEN_ENCRYPTION_KEY`.
+5. Add your deployment URL to the OAuth consent screen. Gmail read-only is a sensitive scope: use test users while developing, and submit the app for verification before allowing arbitrary public users.
 
-Leave `GMAIL_ENABLED=false` and no Gmail request is made; the UI clearly reports that the showcase is not configured.
+Leave `GMAIL_ENABLED=false` and no Gmail request is made; signed-in users see that the showcase is not configured.
 
 ---
 
@@ -108,8 +112,10 @@ All settings live in `.env` (see `.env.example`) and are read by `config.py`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SECRET_KEY` | random per process locally | Flask session signing. A stable value is required in production; Gmail OAuth endpoints return `503` without it. |
-| `GMAIL_ENABLED` | `false` | Explicit opt-in for the single-account Gmail showcase. Without it no token is read or OAuth route is available. |
+| `SECRET_KEY` | random per process locally | Signs sessions and derives the Gmail token encryption key. A stable value is required in production; Gmail OAuth endpoints return `503` without it. |
+| `SESSION_LIFETIME_DAYS` | `14` | How long a signed-in session remains valid. |
+| `GMAIL_ENABLED` | `false` | Explicit host opt-in for per-user Gmail connections. Without it no token is read or OAuth route is available. |
+| `GMAIL_TOKEN_ENCRYPTION_KEY` | empty | Extra Fernet key material for Gmail tokens at rest. Falls back to `SECRET_KEY`; changing it requires users to reconnect. |
 | `FLASK_DEBUG` | `false` | Flask debug mode. |
 | `PORT` | `5000` | Development server port. |
 | `CRON_SECRET` | empty | Shared secret Vercel sends to `/api/social/poll`. Required to enable the protected polling route. |
@@ -167,7 +173,9 @@ All endpoints return JSON. Errors use `{"error": "..."}` with an appropriate sta
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Liveness, AI mode, model, storage. |
+| `GET` | `/api/health` | Liveness, AI availability, storage. |
+| `GET` | `/api/auth/me` | Session identity, password policy and CSRF token. |
+| `POST` | `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Account creation, sign-in and sign-out. |
 | `GET` | `/api/bootstrap` | Profile, branches, college metadata, features, stats, today. |
 | `GET` / `PATCH` | `/api/profile` | Read or update name, branch, year, semester, goal. |
 | `GET` | `/api/branches` | Available branch list and mappings. |
@@ -198,7 +206,7 @@ All endpoints return JSON. Errors use `{"error": "..."}` with an appropriate sta
 | `GET` | `/manifest.webmanifest` | PWA manifest. |
 | `GET` | `/favicon.ico`, `/static/*` | Icons and assets. |
 
-Legacy paths `/news`, `/college`, `/opportunities`, `/mail`, `/vault`, `/tasks` redirect (302) into the SPA hash routes.
+Except for health, auth, Gmail status and the protected cron endpoints, all API routes require a signed-in session. Unsafe methods (`POST`, `PATCH`, `PUT`, `DELETE`) also require the session's `X-CSRF-Token`. Legacy paths `/news`, `/college`, `/opportunities`, `/mail`, `/vault`, `/tasks` redirect (302) into the SPA hash routes.
 
 ---
 
@@ -239,13 +247,15 @@ pip install pytest
 pytest
 ```
 
-The suite uses a temporary SQLite database, so it never touches your real data. It exercises health, bootstrap, profile and news preferences, campus feeds, social endpoints, opportunities, news query filtering, briefing refresh, search, notifications, the notice/email summarizer (JSON + `.txt` + `.eml` uploads, 2–3 line output and invented-date rejection), summaries-to-task conversion, task CRUD/validation, vault CRUD, bookmarks, static assets and SPA routes.
+The suite uses a temporary SQLite database, so it never touches your real data. It exercises health, signup/login/logout, CSRF enforcement, per-account data isolation, encrypted Gmail token storage, bootstrap, profile and news preferences, campus feeds, social endpoints, opportunities, news query filtering, briefing refresh, search, notifications, the notice/email summarizer (JSON + `.txt` + `.eml` uploads, 2–3 line output and invented-date rejection), summaries-to-task conversion, task CRUD/validation, vault CRUD, bookmarks, static assets and SPA routes.
 
 Manual smoke test after starting the server:
 
 - `http://localhost:5000/api/health` → `{"status":"ok", ...}`
+- Create two accounts and confirm tasks/summaries/bookmarks do not cross between them.
 - Try **Mail & Notices → Load sample notice → Summarize**
 - Add a task, drag it between columns, bookmark an opportunity, run **Ctrl/Cmd + K**, toggle the theme, resize to a phone width.
+- Sign out and confirm the private APIs return `401` until you sign back in.
 
 ---
 
@@ -261,9 +271,9 @@ Set `SECRET_KEY`, keep `DATABASE_PATH` on a persistent volume (e.g. `/data/stude
 
 ### Vercel
 
-`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to writable temp paths for SQLite and the Gmail token. Set a stable `SECRET_KEY` and `CORS_ORIGINS` to the deployment origin. For Gmail, also set `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback` and a client-secrets file available to the function. Without `GMAIL_ENABLED` or `SECRET_KEY`, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
+`vercel.json` builds `static/**` with `@vercel/static` (Vercel ignores Flask's `static_folder` when `builds` is used), then routes `/static/*` to those files and all other paths to the Flask app. Serverless filesystems are read-only apart from `/tmp`; `config.py` falls back to a writable temp path for SQLite. Set a stable `SECRET_KEY` and `CORS_ORIGINS` to the deployment origin. For Gmail, also set `GMAIL_ENABLED=true`, `GOOGLE_REDIRECT_URI=https://<your-domain>/auth/google/callback` and a client-secrets file available to the function. Without `GMAIL_ENABLED` or `SECRET_KEY`, Gmail connection is disabled with a clear `503` rather than failing at the OAuth callback.
 
-**Important:** `/tmp` is ephemeral and per-instance. Tasks, bookmarks, summaries, OAuth state, the Google token and the database will not persist reliably on Vercel. This is fine for a read-only presentation demo, but use a persistent disk/database host and a durable token store for real multi-user data. Register the same redirect URI with Google and keep `credentials.json` out of the repository.
+**Important:** Vercel SQLite is a **demo mode only**. `/tmp` is ephemeral and per-instance, so accounts, sessions, tasks, bookmarks, summaries, encrypted Gmail tokens and the database can disappear on redeploy or when a different instance serves the request. Treat Vercel as a presentation/demo deployment. For real multi-user data, deploy on a VM/container with a persistent `DATABASE_PATH` volume (or replace SQLite with a managed database) and keep `SECRET_KEY` stable. Register the exact redirect URI with Google and keep `credentials.json` out of the repository.
 
 ### Docker (optional)
 
@@ -295,4 +305,4 @@ CMD ["gunicorn", "-w", "2", "-b", "0.0.0.0:8000", "app:app"]
 
 ## Scope and honesty
 
-The campus scraper targets the public MIT-WPU website and is intentionally defensive: it never invents notices. When it cannot read the site, curated guide items are labelled as such. The Campus screen shows official website, Instagram and Threads links instead of embedded social feeds. Curated opportunities are evergreen and carry no invented dates; live listings use only metadata published by their source platform. News dates, images and publishers come from the feed; curated reading-list items are labelled as undated. Notice summaries are 2–3 lines and reject AI-supplied dates absent from the source, though AI output can still be wrong — verify important details. Social posts appear only from officially authorised APIs that you configure; Threads discovery requires Advanced Access. Gmail is a disabled-by-default single-account showcase.
+The campus scraper targets the public MIT-WPU website and is intentionally defensive: it never invents notices. When it cannot read the site, curated guide items are labelled as such. The Campus screen shows official website, Instagram and Threads links instead of embedded social feeds. Curated opportunities are evergreen and carry no invented dates; live listings use only metadata published by their source platform. News dates, images and publishers come from the feed; curated reading-list items are labelled as undated. Notice summaries are 2–3 lines and reject AI-supplied dates absent from the source, though AI output can still be wrong — verify important details. Social posts appear only from officially authorised APIs that you configure; Threads discovery requires Advanced Access. Gmail is a disabled-by-default, host-configured, opt-in connection for each signed-in account. Password hashes, session cookies and encrypted tokens stay server-side; the browser never receives Gmail credentials.
