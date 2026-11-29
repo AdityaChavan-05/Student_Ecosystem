@@ -142,6 +142,7 @@ def test_private_api_requires_sign_in():
     assert identity["authenticated"] is False
     assert identity["user"] is None
     assert identity["csrf_token"]
+    assert isinstance(identity["session_key_configured"], bool)
     assert anonymous.get("/api/bootstrap").status_code == 401
     assert anonymous.get("/api/tasks").status_code == 401
     gmail_status = anonymous.get("/api/gmail/status").get_json()

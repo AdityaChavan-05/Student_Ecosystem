@@ -120,6 +120,7 @@ Earlier commits already on `main`:
 42. Updated docs and the regression suite: 64 tests now cover signup/login/logout, CSRF rejection, cross-account isolation, encrypted token storage, the auth gate markup and absence of secrets in JS bundles.
 43. Bumped static asset URLs to `?v=11` after the auth UI and CSS changes.
 44. Made the signed session self-contained so sign-in does not bounce on Vercel when a different function instance has an empty SQLite file; workspace data remains ephemeral there.
+45. Added a non-secret `session_key_configured` flag to `/api/auth/me` so deployments can confirm they are receiving `SECRET_KEY`.
 
 ## 6. Bugs identified
 

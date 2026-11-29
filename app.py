@@ -1811,6 +1811,7 @@ def auth_me():
             "user": session_user(),
             "csrf_token": _csrf_token(),
             "password_min_length": PASSWORD_MIN_LENGTH,
+            "session_key_configured": Config.SECRET_KEY_CONFIGURED,
         }
     )
 
